@@ -13,6 +13,7 @@ Pages and the one job each does:
 | `/catalog/profit` กำไร | money per channel and product; upload TikTok/Shopee money files | `web/src/ProfitPage.tsx`, `web/src/profit.ts`, `web/src/money.ts`, `worker/mpOrders.ts` |
 | `/catalog/stock` สต็อก | our own stock: พี่เปีย's BB branch and GoSell's warehouse | `web/src/StockPage.tsx`, `worker/stock.ts` |
 | `/catalog/todo` งานค้าง | missing data, most sold first, fixed inline | `web/src/TodoPage.tsx` |
+| `/catalog/production` สั่งผลิต | tracking list of production orders (spec → quote → sample → order + deposit → QC → done); typed by hand, feeds nothing (idea #43) | `web/src/ProductionPage.tsx`, `worker/production.ts`, table `production_orders` |
 
 Shared rule for every page: a cost or price typed on the website wins over the sheet; nothing here changes the ads
 rules, the monthly goal or the sheet.
