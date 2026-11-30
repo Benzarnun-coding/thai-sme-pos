@@ -808,6 +808,16 @@ export async function checkImage(env: StudioEnv, id: number): Promise<ImageCheck
   ]);
   const content: unknown[] = [];
   if (photo) content.push({ type: 'text', text: `รูปสินค้าจริง (${c.code} ${product?.name ?? c.product_name}):` }, imageBlock(photo.data, photo.mime));
+  // A picture may show 2–3 colours of the model (Max 2026-11-30; openaiImage.colourSet): the checker sees each colour's
+  // real photo too, else it marks the other colours "not in the real photo" (the first 3-colour Ni9 picture got 5/10).
+  if (photo) {
+    const { colourSet } = await import('./openaiImage.ts');
+    const others = (await colourSet(env.DB, c.code, productPhoto).catch(() => [])).filter((x) => x.code.toLowerCase() !== c.code.toLowerCase());
+    if (others.length) {
+      content.push({ type: 'text', text: 'ร้านมีสีอื่นของรุ่นเดียวกันนี้ด้วย ภาพโฆษณาอาจโชว์หลายสีเรียงกัน ให้เทียบแต่ละสีกับรูปจริงของสีนั้น (สีที่มีรูปจริงด้านล่างถือว่ามีขายจริง):' });
+      for (const o of others) content.push({ type: 'text', text: `รูปจริง ${o.code} สี${o.colour}:` }, imageBlock(o.photo.data, o.photo.mime));
+    }
+  }
   else content.push({ type: 'text', text: `ไม่มีรูปสินค้าจริงของ ${c.code} ให้เทียบ — ให้ product_match ตามที่ดูสมเหตุสมผลกับชื่อสินค้า "${product?.name ?? c.product_name}" และบอกใน product_issues ว่าไม่มีรูปเทียบ` });
   if (card) {
     content.push({ type: 'text', text: `สไตล์ที่ต้องการ: ${card.name} — ${card.note || '(ไม่มีคำอธิบาย)'}${refs.length ? ' · รูปตัวอย่างสไตล์:' : ''}` });
