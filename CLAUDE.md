@@ -71,7 +71,7 @@ Division of labour: ads-engine runs the if/then rules; Claude (via the `meta-ads
 ## Meta access
 
 - `meta-ads` MCP = Meta's official Ads MCP (https://mcp.facebook.com/ads), added at user scope and signed in. Supermetrics trial expired 2026-09-18 — don't use it.
-- Main account: PkJeans `act_2149666808519411`. Others: PKjeans2 `act_822911542923398`, PKJeans3 `act_3743524862582232`, Climax by มนต์รักยีนส์ `act_752083272582459`.
+- Main account: PkJeans `act_2149666808519411`. Others: PKjeans2 `act_822911542923398`, PKJeans3 `act_3743524862582232`, pkjeans4 `act_1670594254446917` (same PKjeans business; seen active 2026-11-30), Climax by มนต์รักยีนส์ `act_752083272582459`.
 
 ## PkJeans baseline (21–27 Sep 2026)
 
