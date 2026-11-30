@@ -140,8 +140,19 @@ export async function autoImage(
   if (!env.OPENAI_API_KEY || !inWorkHours(now)) return null;
   const s = await loadImageAi(env.DB);
   if (!s.auto || (await usedToday(env.DB, now)) >= s.max_per_day) return null;
-  const task = tasks.find((t) => t.code);
-  if (!task) return null;
+  // The first task whose product has a real photo (2026-11-30 15:15: the first task's product had none, and every
+  // hour would have tried it again). Products without one are skipped, at most 6 looked at per run.
+  const getPhoto = deps.photo ?? productPhoto;
+  let task: AutoTask | undefined;
+  const skipped: string[] = [];
+  for (const t of tasks.filter((x) => x.code).slice(0, 6)) {
+    if (await getPhoto(env.DB, t.code).catch(() => null)) { task = t; break; }
+    skipped.push(t.code);
+  }
+  if (!task) {
+    if (skipped.length) throw new Error(`สินค้าในงานวันนี้ยังไม่มีรูปจริงในแคตตาล็อก: ${skipped.join(', ')} — ใส่รูปที่หน้าแคตตาล็อก`);
+    return null;
+  }
   const styleId = await autoStyle(env.DB, s.style_id);
   if (!styleId) throw new Error('ยังไม่มีการ์ดสไตล์ (เพิ่มที่หน้าวัตถุดิบ)');
   const prompt = `${await deps.prompt(task.code, styleId)}\n\nงานของภาพนี้: ${task.text}`;

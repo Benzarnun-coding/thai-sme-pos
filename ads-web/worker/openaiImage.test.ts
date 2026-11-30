@@ -101,3 +101,17 @@ test('key from the page: checked with OpenAI first, never returned, a Worker sec
   await removeKey(d1);
   assert.equal((await withOpenAiKey<{ DB: D1Database; OPENAI_API_KEY?: string }>({ DB: d1 })).OPENAI_API_KEY, undefined);
 });
+
+test('hourly picture: a product with no real photo is skipped for the next task; none at all says which', async () => {
+  const { d1 } = sqliteD1(schema);
+  await d1.prepare(`INSERT INTO style_cards (name, created_by, created_at) VALUES ('s', 'u', 'x')`).run();
+  const orig = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ data: [{ b64_json: btoa('J') }] }))) as typeof fetch;
+  const noon = new Date('2026-11-30T05:00:00Z');
+  const deps = (has: string[]) => ({ prompt: async () => 'p', productName: async () => '', check: async () => null, photo: async (_db: D1Database, code: string) => (has.includes(code) ? { data: new Uint8Array([1]), mime: 'image/jpeg' } : null) });
+  const tasks = [{ code: 'NOPIC', key: 'new', text: '' }, { code: '501/3', key: 'back', text: '' }];
+  try {
+    assert.equal((await autoImage({ DB: d1, OPENAI_API_KEY: 'k' }, tasks, deps(['501/3']), noon))?.code, '501/3');
+    await assert.rejects(autoImage({ DB: d1, OPENAI_API_KEY: 'k' }, [tasks[0]], deps([]), noon), /NOPIC/);
+  } finally { globalThis.fetch = orig; }
+});
