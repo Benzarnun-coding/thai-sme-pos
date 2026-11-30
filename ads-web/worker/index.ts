@@ -74,6 +74,7 @@ import { buildEnabled, checkBuilds, listRequests, modalValues, postPicker, regis
 import * as imageAi from './openaiImage.ts';
 import * as autopilot from './autopilot.ts';
 import { findIssues, gatherFacts, watchMessage } from './watchdog.ts';
+import { digestText, gatherDigest } from './adsDigest.ts';
 import { autoSendMode, dryList as autoSendDry, WAIT_MIN as AUTO_SEND_WAIT } from './autoSend.ts';
 import { nameHashes, pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
 import { BadRequest, validateWebCost, validateCampaignSetting, validateSection, validateSettings, validateStage } from './validate.ts';
@@ -195,6 +196,17 @@ async function claimAndLaunchGrok(env: Env, setId: number, who: string): Promise
   await audit(env.DB, who === autopilot.AUTO_WHO ? 'autopilot' : `discord:${who}`, r.ok ? 'grokad.launched' : 'grokad.failed', String(setId), { text: r.text });
   if (r.ok) await grokAds.stageGrok(env.DB).catch(() => []);
   return { claimed: true, r };
+}
+
+/** Today's ads digest (adsDigest.ts) in the ads channel, tagging the deciders; the webhook without a tag if no bot. */
+async function postAdsDigest(env: Env): Promise<{ text: string; posted: boolean }> {
+  const d = await gatherDigest(env.DB);
+  let posted = false;
+  let text = digestText(d);
+  if (approvalsEnabled(env)) posted = await postToDeciders(env, (mention) => (text = digestText(d, mention)));
+  else if (env.DISCORD_WEBHOOK_URL) posted = await pushDiscord(text, env.DISCORD_WEBHOOK_URL).catch(() => false);
+  await audit(env.DB, 'ai', 'ads.digest', d.date, { posted, launched: d.launched.length, copies: d.copies.length, paused: d.paused.length });
+  return { text, posted };
 }
 
 /** Watchdog (watchdog.ts): today's facts and what is wrong. `post` = tag Benz and Max when something is (or always, for a test). */
@@ -534,6 +546,8 @@ async function rulesRun(env: Env, morning: boolean, trigger: string): Promise<vo
     .then(() => (morning && (day === 1 || day === 4) && aiEnabled(env) ? kbRound(env, 'fix').catch((err) => console.error('kb', err)) : null))
     // 20:00: how today is doing against the goal's daily pace.
     .then(() => (!morning ? eveningPace(env).catch((err) => console.error('pace', err)) : null))
+    // 20:00, after the run: what changed in the ads today, for Max (adsDigest.ts).
+    .then(() => (!morning ? postAdsDigest(env).catch((err) => console.error('ads digest', err)) : null))
     .catch((err) => console.error('rules run', err));
 }
 
@@ -1225,6 +1239,12 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES ('auto_send', ?)").bind(on ? 'on' : 'dry').run();
     await audit(env.DB, user, 'auto_send.switch', 'meta_capi', { mode: on ? 'on' : 'dry' });
     return json({ mode: on ? 'on' : 'dry' });
+  }
+  // Daily ads digest: preview (nothing posted) / post now (owners).
+  if (path === '/api/ads-digest' && method === 'GET') { const d = await gatherDigest(env.DB); return json({ data: d, text: digestText(d) }); }
+  if (path === '/api/ads-digest/post' && method === 'POST') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    return json(await postAdsDigest(env));
   }
   // Watchdog: preview (nothing posted) / test post (owners).
   if (path === '/api/watchdog' && method === 'GET') return json(await watchdog(env, { post: 'never' }));
