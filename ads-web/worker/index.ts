@@ -1,5 +1,6 @@
 // Worker entry: JSON API for the dashboard + cron triggers. Static files in dist/ are served by Cloudflare before this runs.
 
+import { deleteProduction, listProduction, saveProduction, validateProduction } from './production.ts';
 import { deleteSubstitute, listSubstitutes, saveSubstitute, subKey } from './substitutes.ts';
 import { campaignPosts } from './adCreatives.ts';
 import { MetaClient } from '../../ads-engine/src/meta.ts';
@@ -818,6 +819,23 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   }
   // Admins' order notes in the chat vs what Page365 holds (phase 0 of filling Page365 orders automatically).
   // Phase 1: put a note's items into the customer's Page365 draft (a person presses the button; the draft stays a draft).
+  // สั่งผลิต (/catalog/production): tracking list of production orders (worker/production.ts).
+  if (path === '/api/production' && method === 'GET') return json({ items: await listProduction(env.DB) });
+  if (path === '/api/production' && method === 'POST') {
+    const input = await body();
+    const idRaw = input?.id;
+    const id = idRaw === undefined || idRaw === null ? null : Number(idRaw);
+    if (id !== null && !Number.isInteger(id)) throw new BadRequest('id ไม่ถูกต้อง');
+    const saved = await saveProduction(env.DB, user, id, validateProduction(input));
+    await audit(env.DB, user, id === null ? 'production.add' : 'production.update', String(saved), { code: input?.code, stage: input?.stage });
+    return json({ ok: true, id: saved });
+  }
+  if (path === '/api/production' && method === 'DELETE') {
+    const id = Number(url.searchParams.get('id'));
+    if (!(await deleteProduction(env.DB, id))) throw new BadRequest('ไม่พบรายการนี้');
+    await audit(env.DB, user, 'production.delete', String(id), {});
+    return json({ ok: true });
+  }
   // ตัวแทน (/substitutes): a sold-out model filled into Page365 bills as another one (worker/substitutes.ts).
   if (path === '/api/substitutes' && method === 'GET') return json({ items: await listSubstitutes(env.DB) });
   if (path === '/api/substitutes' && method === 'POST') {
