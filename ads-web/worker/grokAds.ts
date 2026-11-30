@@ -125,7 +125,7 @@ export async function freshImages(db: D1Database): Promise<{ id: number; code: s
  * Approved by itself when picture and caption agree.
  */
 /** Bumped when the gate's rules change: results from an older version are checked again. 2 = main rules only. */
-export const GATE_VERSION = 2;
+export const GATE_VERSION = 3; // v3 (2026-11-30): several colours of a multi-colour model
 const gateOf = (aiCheck: string | null): { pass: boolean; why: string; v?: number } | null => {
   const g = aiCheck ? JSON.parse(aiCheck).ad_gate : null;
   return g && g.v === GATE_VERSION ? g : null;
@@ -146,9 +146,13 @@ export async function adGate(env: StudioEnv, imageId: number, promo: string): Pr
   if (!img?.full || !img.mime) return null;
   const kind = garmentKind({ code: img.code, name: img.product_name });
   const g0 = GARMENT[kind];
+  // Benz 2026-11-30 ("สีเดียวกันหมดแบบนี้ไม่ผ่าน"): a model sold in several colours must show at least 2 of them.
+  const { colourSet } = await import('./openaiImage.ts');
+  const colours = await colourSet(env.DB, img.code, productPhoto).catch(() => []);
+  const many = colours.length > 1 ? `\n5. รุ่นนี้มีหลายสี (${colours.map((c) => `สี${c.colour}`).join(', ')}): ภาพต้องโชว์อย่างน้อย 2 สีที่ต่างกันชัดเจน — ทุกตัวเป็นสีเดียวกัน = ตก` : '';
   const out = await askClaude(env, 'คุณคัดภาพโฆษณา Facebook ของร้านเสื้อผ้าไทยก่อนลงแอด เข้มงวด ตอบตามสิ่งที่เห็นเท่านั้น', [
     imageBlock(img.full, img.mime),
-    { type: 'text', text: `ตัดสินว่าภาพนี้ลงแอดได้ไหม ดูแค่ข้อหลัก 4 ข้อ:\n1. มีคนใส่${g0.word}จริง (ไม่ใช่${g0.word}พับ วางเฉย ๆ หรือแขวน)\n2. มีราคาบนภาพ อ่านออกชัด${promo ? ` และไม่ขัดกับโปร "${promo}"` : ''}\n3. สินค้าในภาพเป็น${g0.product} ไม่ใช่สินค้าอื่น${kind === 'top' ? ' และข้อความบนภาพไม่ได้บอกว่าขายยีนส์/กางเกง' : ''}\n4. ไม่มีอีโมจิไฟ 🔥\npass = true ถ้าผ่านครบ 4 ข้อหลัก ข้อรองต่อไปนี้ไม่ทำให้ตก แค่เขียนไว้ใน why ถ้าขาด: ${adRules(kind).replace(/\n/g, ' / ')}\nตอบ JSON เท่านั้น: {"pass": true/false, "why": "<1 ประโยคภาษาไทย: ถ้าตก บอกข้อหลักที่ขาด ถ้าผ่าน บอกข้อรองที่ควรปรับ (ถ้ามี)>"}` },
+    { type: 'text', text: `ตัดสินว่าภาพนี้ลงแอดได้ไหม ดูแค่ข้อหลักต่อไปนี้:\n1. มีคนใส่${g0.word}จริง (ไม่ใช่${g0.word}พับ วางเฉย ๆ หรือแขวน)\n2. มีราคาบนภาพ อ่านออกชัด${promo ? ` และไม่ขัดกับโปร "${promo}"` : ''}\n3. สินค้าในภาพเป็น${g0.product} ไม่ใช่สินค้าอื่น${kind === 'top' ? ' และข้อความบนภาพไม่ได้บอกว่าขายยีนส์/กางเกง' : ''}\n4. ไม่มีอีโมจิไฟ 🔥${many}\npass = true ถ้าผ่านครบทุกข้อหลัก ข้อรองต่อไปนี้ไม่ทำให้ตก แค่เขียนไว้ใน why ถ้าขาด: ${adRules(kind).replace(/\n/g, ' / ')}\nตอบ JSON เท่านั้น: {"pass": true/false, "why": "<1 ประโยคภาษาไทย: ถ้าตก บอกข้อหลักที่ขาด ถ้าผ่าน บอกข้อรองที่ควรปรับ (ถ้ามี)>"}` },
   ], 1500, 'low');
   const g = parseGate(out.text);
   if (!g) return null;

@@ -36,8 +36,16 @@ export async function nextDup(db: D1Database, now = new Date()): Promise<{ id: s
 }
 
 /** The oldest "(Grok)" ad proposal nobody has decided. */
-export async function nextGrok(db: D1Database): Promise<{ set_id: number } | null> {
-  return db.prepare(`SELECT set_id FROM grok_ads WHERE status = 'proposed' ORDER BY announced_at, set_id LIMIT 1`).first<{ set_id: number }>();
+export async function nextGrok(db: D1Database, now = new Date()): Promise<{ set_id: number } | null> {
+  // Also one that stopped on Meta's call limit (the app is on development access: "User request limit reached", #613,
+  // 30 Nov) or was left half-way, after 30 minutes — so nobody has to press 🔁 for it.
+  const stale = new Date(now.getTime() - 30 * 60_000).toISOString();
+  return db.prepare(
+    `SELECT set_id FROM grok_ads WHERE status = 'proposed'
+        OR (status = 'failed' AND (error LIKE '%limit%' OR error LIKE '%#613%' OR error LIKE '%too many%' OR error LIKE '%อ่านงบรวมจาก Meta ไม่ได้%') AND coalesce(claimed_at, '') < ?1)
+        OR (status = 'working' AND coalesce(claimed_at, '') < ?1)
+      ORDER BY status = 'proposed' DESC, announced_at, set_id LIMIT 1`,
+  ).bind(stale).first<{ set_id: number }>();
 }
 
 /**

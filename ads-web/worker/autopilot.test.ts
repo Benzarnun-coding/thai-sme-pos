@@ -5,7 +5,7 @@ import { sqliteD1 } from './sqliteD1.ts';
 
 const schema = `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE proposals (id TEXT PRIMARY KEY, created_at TEXT, kind TEXT, status TEXT);
-CREATE TABLE grok_ads (set_id INTEGER PRIMARY KEY, status TEXT, announced_at TEXT);`;
+CREATE TABLE grok_ads (set_id INTEGER PRIMARY KEY, status TEXT, announced_at TEXT, error TEXT, claimed_at TEXT);`;
 
 test('autopilot: off unless switched on, only true counts, a patch keeps the other switches', async () => {
   const { d1 } = sqliteD1(schema);
@@ -25,9 +25,11 @@ test('autopilot: the oldest open copy question of the last day, the oldest open 
     ('b', '2026-12-01T01:00:00Z', 'dup', 'pending'),
     ('done', '2026-11-30T12:00:00Z', 'dup', 'approved'),
     ('pause', '2026-11-30T12:00:00Z', 'pause', 'pending');
-    INSERT INTO grok_ads VALUES (7, 'running', '2026-11-29T00:00:00Z'), (9, 'proposed', '2026-11-30T05:00:00Z'), (8, 'proposed', '2026-11-30T06:00:00Z');`);
+    INSERT INTO grok_ads (set_id, status, announced_at, error, claimed_at) VALUES (7, 'running', '2026-11-29T00:00:00Z', NULL, NULL), (9, 'proposed', '2026-11-30T05:00:00Z', NULL, NULL), (8, 'proposed', '2026-11-30T06:00:00Z', NULL, NULL), (5, 'failed', '2026-11-30T01:00:00Z', 'Meta GET: User request limit reached', '2026-11-30T02:00:00Z'), (4, 'failed', '2026-11-30T01:00:00Z', 'ไม่มีแอดต้นแบบ', '2026-11-30T02:00:00Z');`);
   assert.equal((await nextDup(d1, now))?.id, 'a');
-  assert.equal((await nextGrok(d1))?.set_id, 9);
+  assert.equal((await nextGrok(d1, now))?.set_id, 9);
+  raw.exec(`UPDATE grok_ads SET status = 'running' WHERE set_id IN (8, 9)`);
+  assert.equal((await nextGrok(d1, now))?.set_id, 5); // stopped on Meta's limit → retried; other failures wait for a person
 });
 
 test('stage new campaigns: the first call only remembers today\'s unstaged ones; later new ones go to experiment', async () => {
