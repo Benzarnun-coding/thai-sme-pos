@@ -107,6 +107,7 @@ export function SettingsPage({ costsLoaded, campaignNames, onSaved }: { costsLoa
       <ConversionHoursCard />
 
       <WebhookCard />
+      <AutopilotCard />
       <OpenAiKeyCard />
       <MetaPurchasesCard />
 
@@ -422,6 +423,42 @@ function OpenAiKeyCard() {
           )}
         </>
       )}
+    </section>
+  );
+}
+
+/** Autopilot (worker/autopilot.ts): which Discord questions the system answers itself. */
+function AutopilotCard() {
+  const { toast } = useUi();
+  type Ap = { grok: boolean; dup: boolean; cap: boolean; botkb: boolean };
+  const [ap, setAp] = useState<Ap | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { fetch('/api/autopilot').then((r) => r.json()).then(setAp).catch(() => setAp(null)); }, []);
+  const set = async (k: keyof Ap, v: boolean) => {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/autopilot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ [k]: v }) });
+      const d: any = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error ?? `HTTP ${res.status}`);
+      setAp(d); toast(v ? 'เปิดออโต้แล้ว' : 'ปิดออโต้แล้ว — กลับไปถามใน Discord', 'ok');
+    } catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(false); }
+  };
+  const rows: [keyof Ap, string, string][] = [
+    ['grok', 'เปิดแอดทดสอบ (Grok) เอง', 'ไม่รอกด ✅ · ชั่วโมงละ 1 แอด · งบตามห้องจับคู่ · ไม่เกินช่องทดลองที่ตั้งไว้'],
+    ['dup', 'คัดลอกแคมที่ชนะเอง', 'แคม winning ที่งบชนเพดานต่อแคมและ ROAS ≥ 1.5× คุ้มทุน · ครั้งละ 1 แคม'],
+    ['cap', 'ขยายเพดานงบรวมเอง', 'ทุกวันจันทร์ ถ้า MER จริง 7 วัน ≥ เกณฑ์ในเป้า → +% ตามเป้า'],
+    ['botkb', 'คลังคำตอบบอทอนุมัติเอง', 'คำตอบใหม่ที่ AI เสนอ (จันทร์/พฤหัส) เข้าคลังและ Google Doc ของบอทเลย'],
+  ];
+  return (
+    <section className="card">
+      <h2>ออโต้ (ไม่ต้องรอคนกดใน Discord)</h2>
+      <p className="muted small">เปิดแล้วระบบตัดสินเองแบบเดียวกับกด ✅ แล้วบอกใน Discord · หยุด/ย้ายแคมที่ขาดทุน และเพิ่ม/ลดงบ ±20% ทำเองอยู่แล้ว · kill switch ยังหยุดทุกข้อที่แตะ Meta หรือเพดานงบ · เฉพาะเจ้าของ</p>
+      {!ap ? <div className="skeleton" style={{ height: 60 }} /> : rows.map(([k, label, note]) => (
+        <label key={k} className="row gap" style={{ alignItems: 'flex-start', margin: '6px 0' }}>
+          <input type="checkbox" checked={ap[k]} disabled={busy} onChange={(e) => set(k, e.target.checked)} />
+          <span><b>{label}</b><br /><span className="small muted">{note}</span></span>
+        </label>
+      ))}
     </section>
   );
 }

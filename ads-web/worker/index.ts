@@ -70,6 +70,7 @@ import { dayOrders, reconcile } from './orderDay.ts';
 import { adjustmentDays, seedFromSent } from './metaAdjust.ts';
 import { buildEnabled, checkBuilds, listRequests, modalValues, postPicker, registerCommand, requestInteraction, syncTitles } from './featureRequests.ts';
 import * as imageAi from './openaiImage.ts';
+import * as autopilot from './autopilot.ts';
 import { pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
 import { BadRequest, validateWebCost, validateCampaignSetting, validateSection, validateSettings, validateStage } from './validate.ts';
 
@@ -169,6 +170,56 @@ async function editStudioMessage(env: Env, messageId: string, content: string, c
   }).catch(() => null);
 }
 
+/**
+ * Claims a "(Grok)" proposal and builds the ad (the ✅ press and autopilot share this). `claimed: false` = someone
+ * else has it / it's decided (status says which). Kill switch is checked by the callers.
+ */
+async function claimAndLaunchGrok(env: Env, setId: number, who: string): Promise<{ claimed: false; status: string | null } | { claimed: true; r: grokAds.LaunchResult }> {
+  const at = new Date().toISOString();
+  const stale = new Date(Date.now() - 10 * 60_000).toISOString();
+  const claimed = await env.DB.prepare(
+    `UPDATE grok_ads SET status = 'working', decided_by = ?2, claimed_at = ?3
+      WHERE set_id = ?1 AND (status IN ('proposed', 'failed') OR (status = 'working' AND (claimed_at IS NULL OR claimed_at < ?4)))`,
+  ).bind(setId, who, at, stale).run();
+  if (!claimed.meta.changes) {
+    const g = await env.DB.prepare(`SELECT status FROM grok_ads WHERE set_id = ?1`).bind(setId).first<{ status: string }>();
+    return { claimed: false, status: g?.status ?? null };
+  }
+  const cfg = await grokAds.loadStudioAds(env.DB);
+  const r = await grokAds.launchSet(env, metaFor(env) as unknown as grokAds.GrokMeta, cfg, setId, () => budgetRoom(env))
+    .catch((err: any) => ({ ok: false, text: String(err?.message ?? err) }));
+  await audit(env.DB, who === autopilot.AUTO_WHO ? 'autopilot' : `discord:${who}`, r.ok ? 'grokad.launched' : 'grokad.failed', String(setId), { text: r.text });
+  if (r.ok) await grokAds.stageGrok(env.DB).catch(() => []);
+  return { claimed: true, r };
+}
+
+/** Autopilot: launch the oldest open "(Grok)" proposal (one per hourly run: ≈ 8 Meta calls) and say so in Discord. */
+async function autoGrok(env: Env): Promise<void> {
+  const ap = await autopilot.loadAutopilot(env.DB);
+  if (!ap.grok || (await loadSettings(env.DB)).kill_switch) return;
+  const next = await autopilot.nextGrok(env.DB);
+  if (!next) return;
+  const out = await claimAndLaunchGrok(env, next.set_id, autopilot.AUTO_WHO);
+  if (!out.claimed) return;
+  const g = await env.DB.prepare(`SELECT code, message_id FROM grok_ads WHERE set_id = ?1`).bind(next.set_id).first<{ code: string; message_id: string | null }>();
+  if (env.DISCORD_BOT_TOKEN) await postBot({ ...env, DISCORD_CHAT_CHANNEL_ID: env.DISCORD_STUDIO_CHANNEL_ID || env.DISCORD_CHAT_CHANNEL_ID },
+    { content: `🤖 **อนุมัติเอง (ออโต้)** แอดทดสอบ (Grok) ${g?.code ?? ''} ชุด#${next.set_id}: ${out.r.ok ? '✅ ลงแล้ว' : '❌ ลงไม่สำเร็จ'} · ${out.r.text}`.slice(0, 1900),
+      components: out.r.ok ? [] : grokRetryButtons(next.set_id) }).catch(() => null);
+  if (g?.message_id && out.r.ok) await editStudioMessage(env, g.message_id, `🤖 ชุด#${next.set_id} ${g.code}: ออโต้อนุมัติและลงแล้ว — ${out.r.text}`.slice(0, 1900), []).catch(() => null);
+}
+
+/** Autopilot: copy the oldest open winner question (one per tick: up to ~40 Meta calls). */
+async function autoDup(env: Env): Promise<void> {
+  const ap = await autopilot.loadAutopilot(env.DB);
+  if (!ap.dup || (await loadSettings(env.DB)).kill_switch) return;
+  const next = await autopilot.nextDup(env.DB);
+  if (!next) return;
+  const p = await env.DB.prepare('SELECT * FROM proposals WHERE id = ?').bind(next.id).first<Proposal>();
+  if (!p) return;
+  if ((await claimDup(env.DB, p.id, 'pending', autopilot.AUTO_WHO, new Date().toISOString())) !== 'ok') return;
+  await copyWinner(env, p, autopilot.AUTO_WHO);
+}
+
 const grokRetryButtons = (setId: string | number) => [{ type: 1, components: [{ type: 2, style: 1, label: '🔁 ลองใหม่', custom_id: `grokad:${setId}:yes` }, { type: 2, style: 4, label: '❌ ไม่ลง', custom_id: `grokad:${setId}:no` }] }];
 
 /**
@@ -193,22 +244,13 @@ async function grokAdPress(i: any, env: Env, ctx: ExecutionContext, who: string,
       await editStudioMessage(env, messageId, `${before}\n⛔ ตอนนี้เปิด kill switch อยู่ (หน้าตั้งค่า) — ยังไม่ลงให้นะคะ ปิดแล้วกดใหม่ได้ค่ะ`, grokAds.proposalButtons(Number(setId)));
       return;
     }
-    const stale = new Date(Date.now() - 10 * 60_000).toISOString();
-    const claimed = await env.DB.prepare(
-      `UPDATE grok_ads SET status = 'working', decided_by = ?2, claimed_at = ?3
-        WHERE set_id = ?1 AND (status IN ('proposed', 'failed') OR (status = 'working' AND (claimed_at IS NULL OR claimed_at < ?4)))`,
-    ).bind(Number(setId), who, at, stale).run();
-    if (!claimed.meta.changes) {
-      const g = await env.DB.prepare(`SELECT status FROM grok_ads WHERE set_id = ?1`).bind(Number(setId)).first<{ status: string }>();
-      await editStudioMessage(env, messageId, `${before}\nℹ️ ${g?.status === 'working' ? 'กำลังสร้างอยู่แล้วค่ะ (มีคนกดไปแล้ว) ถ้า 10 นาทีแล้วยังไม่เปลี่ยน กดใหม่ได้' : g?.status === 'running' ? 'ลงไปแล้วค่ะ' : 'ตัดสินไปแล้วค่ะ'}`,
-        g?.status === 'working' ? grokRetryButtons(setId) : []);
+    const out = await claimAndLaunchGrok(env, Number(setId), who);
+    if (!out.claimed) {
+      await editStudioMessage(env, messageId, `${before}\nℹ️ ${out.status === 'working' ? 'กำลังสร้างอยู่แล้วค่ะ (มีคนกดไปแล้ว) ถ้า 10 นาทีแล้วยังไม่เปลี่ยน กดใหม่ได้' : out.status === 'running' ? 'ลงไปแล้วค่ะ' : 'ตัดสินไปแล้วค่ะ'}`,
+        out.status === 'working' ? grokRetryButtons(setId) : []);
       return;
     }
-    const cfg = await grokAds.loadStudioAds(env.DB);
-    const r = await grokAds.launchSet(env, metaFor(env) as unknown as grokAds.GrokMeta, cfg, Number(setId), () => budgetRoom(env))
-      .catch((err: any) => ({ ok: false, text: String(err?.message ?? err) }));
-    await audit(env.DB, `discord:${who}`, r.ok ? 'grokad.launched' : 'grokad.failed', setId, { text: r.text });
-    if (r.ok) await grokAds.stageGrok(env.DB).catch(() => []);
+    const r = out.r;
     // A failure keeps a retry button (and ❌), so a fixed bug or a raised cap needs only another press.
     await editStudioMessage(env, messageId, `${before}\n${r.ok ? '✅' : '❌'} **${r.ok ? 'ลงแล้ว' : 'ลงไม่สำเร็จ'}** — ${who} อนุมัติ · ${r.text}`, r.ok ? [] : grokRetryButtons(setId));
   })().catch((err) => console.error('grokad press', err)));
@@ -260,6 +302,7 @@ async function studioCron(env: Env, limit = 2): Promise<void> {
   const sets = await grokAds.autoSets(env, cfg.days, limit).catch(async (err) => { console.error('auto sets', err); await audit(env.DB, 'ai', 'studio.autosets.error', 'creative_sets', { error: String(err?.message ?? err) }); return []; });
   if (sets.length) await audit(env.DB, 'ai', 'studio.autosets', 'creative_sets', sets);
   await grokAds.proposeStep(env, cfg, limit).catch((err) => console.error('grok propose', err));
+  await autoGrok(env).catch(async (err) => { await audit(env.DB, 'autopilot', 'grokad.auto.error', 'grok_ads', { error: String(err?.message ?? err) }); });
   // New "(Grok)" campaigns (ours and hand-made) into the "experiment" stage: the scale up / down rules take them from here.
   // Campaigns a rule (or a person) switched off free their test slot.
   const stopped = await metaFor(env).listEntities().then((e) => grokAds.syncStopped(env.DB, e as any)).catch((err) => { console.error('grok stopped', err); return []; });
@@ -408,6 +451,7 @@ export default {
         .then(() => dailyDigest(env).catch((err) => console.error('digest', err)))));
     } else if (event.cron === SWEEP_CRON) {
       ctx.waitUntil(cronSweep(env).catch((err) => console.error('cron sweep', err)));
+      ctx.waitUntil(autoDup(env).catch((err) => console.error('auto dup', err)));
       ctx.waitUntil(syncTitles(env).catch((err) => console.error('request titles', err)));
       ctx.waitUntil(checkBuilds(env).catch((err) => console.error('request builds', err)));
     } else if (event.cron === STUDIO_CRON) {
@@ -422,6 +466,7 @@ export default {
         const [s, done, fileIn] = await Promise.all([loadSettings(env.DB), morningDone(env.DB, now), yesterdayFileIn(env.DB, now)]);
         const next = morningDecision({ wait: s.guardrails.morning_wait === true, now, done, fileIn });
         if (next.run) await rulesRun(env, true, next.trigger);
+        else await autoDup(env).catch((err) => console.error('auto dup', err));
       })().catch((err) => console.error('morning run', err)));
     } else if (event.cron === RULES_CRON) {
       ctx.waitUntil(rulesRun(env, false, 'schedule'));
@@ -1110,6 +1155,15 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   if (path === '/api/studio/image-prompt' && method === 'GET') return json(await studio.learnedImagePrompt(env, url.searchParams.get('code') ?? '', Number(url.searchParams.get('style_id'))));
   // The site makes the picture itself (OpenAI); off without OPENAI_API_KEY, capped per day.
   if (path === '/api/studio/image-ai' && method === 'GET') return json(await imageAi.imageAiStatus(await imageAi.withOpenAiKey(env)));
+  // Autopilot switches (worker/autopilot.ts): who decides what Discord used to ask.
+  if (path === '/api/autopilot' && method === 'GET') return json(await autopilot.loadAutopilot(env.DB));
+  if (path === '/api/autopilot' && method === 'POST') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    const before = await autopilot.loadAutopilot(env.DB);
+    const after = await autopilot.saveAutopilot(env.DB, await body());
+    await audit(env.DB, user, 'autopilot.update', 'settings', { before, after });
+    return json(after);
+  }
   // The OpenAI key pasted on the Settings page (owners); the key itself never comes back.
   if (path === '/api/openai-key' && method === 'GET') return json(await imageAi.keyStatus(env));
   if (path === '/api/openai-key' && method === 'POST') {
@@ -2245,6 +2299,13 @@ async function kbRound(env: Env, mode: 'fix' | 'faq'): Promise<{ proposed: numbe
     }
     if (r.repeats.length) await postBot(env, { content: repeatsText(r.repeats, fixed) });
   }
+  // Autopilot: every new answer goes in without a press (and into the live Google Doc the bot reads).
+  if (r.items.length && (await autopilot.loadAutopilot(env.DB)).botkb) {
+    for (const it of r.items) await setKbStatus(env.DB, it.id, 'approved', autopilot.AUTO_WHO);
+    const live = await docLive(env);
+    if (live) await syncKbDoc(env, 'autopilot').catch(async (err) => { await postBot(env, { content: `⚠️ ออโต้เขียนคลังคำตอบลง Google Doc ไม่สำเร็จ: ${(err as Error).message}`.slice(0, 1900) }).catch(() => null); });
+    if (approvalsEnabled(env)) await postBot(env, { content: `🤖 **อนุมัติเอง (ออโต้)** คำตอบใหม่ ${r.items.length} ข้อเข้าคลัง${live ? 'และใส่บอทแล้ว (Google Doc)' : 'แล้ว'} · เอาออกได้ที่ https://pkjeans-ads.ads-web.workers.dev/botkb` }).catch(() => null);
+  }
   return { proposed: r.items.length, repeats: r.repeats.length, customers: list.length, input_tokens: r.input_tokens, output_tokens: r.output_tokens };
 }
 
@@ -2491,6 +2552,15 @@ async function scaleCheck(env: Env): Promise<{ asked: boolean; reason: string }>
   await expireOld(env, now, { capOnly: true }).catch(() => null);
   if ((await recentlyAsked(env.DB, new Date(Date.now() - 3 * 86_400_000).toISOString())).has('cap-up:shop')) return { asked: false, reason: 'ถามไปแล้ว รอคำตอบ' };
   const net7 = g.days.filter((d) => d.date >= bkkDate(7)).reduce((t, d) => t + d.net, 0);
+  // Autopilot: raised at once (the kill switch still stops it), with a note instead of a question.
+  if ((await autopilot.loadAutopilot(env.DB)).cap && !settings.kill_switch) {
+    const to = nextCap(cap, g.goal.scale_pct);
+    const next = { ...settings, guardrails: { ...settings.guardrails, max_total_daily_budget: to } };
+    await saveSettings(env.DB, next);
+    await audit(env.DB, 'autopilot', 'settings.update', 'settings', { before: settings, after: next, why: `MER 7 วัน ${g.mer_7d.toFixed(2)} ≥ ${g.goal.scale_mer}` });
+    if (env.DISCORD_WEBHOOK_URL) await pushDiscord(`📈🤖 **ขยายเพดานงบเอง (ออโต้)** ${cap.toLocaleString('th-TH')} → **${to.toLocaleString('th-TH')}** บาท/วัน · MER จริง 7 วัน ${g.mer_7d.toFixed(2)} ≥ ${g.goal.scale_mer} · กำไรสุทธิ 7 วัน ~${Math.round(net7).toLocaleString('th-TH')} · ปิดออโต้ได้ที่หน้าตั้งค่า`, env.DISCORD_WEBHOOK_URL).catch(() => false);
+    return { asked: false, reason: `ออโต้ขยายเพดานแล้ว ${cap} → ${to}` };
+  }
   const p = { id: crypto.randomUUID(), created_at: now, kind: 'cap', entity_id: 'shop', entity_name: 'เพดานงบรวมต่อวัน', rule_id: 'cap-up',
     plan: `MER 7 วัน ${g.mer_7d.toFixed(2)} ≥ ${g.goal.scale_mer}`, detail: JSON.stringify({ from: cap, to: nextCap(cap, g.goal.scale_pct), pct: g.goal.scale_pct, mer: g.mer_7d, need: g.goal.scale_mer, net7 }),
     status: 'pending', decided_by: null, decided_at: null, message_id: null } as Proposal;

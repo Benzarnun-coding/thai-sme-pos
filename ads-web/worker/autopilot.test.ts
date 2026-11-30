@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { AUTOPILOT_OFF, cleanAutopilot, loadAutopilot, nextDup, nextGrok, saveAutopilot } from './autopilot.ts';
+import { sqliteD1 } from './sqliteD1.ts';
+
+const schema = `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE proposals (id TEXT PRIMARY KEY, created_at TEXT, kind TEXT, status TEXT);
+CREATE TABLE grok_ads (set_id INTEGER PRIMARY KEY, status TEXT, announced_at TEXT);`;
+
+test('autopilot: off unless switched on, only true counts, a patch keeps the other switches', async () => {
+  const { d1 } = sqliteD1(schema);
+  assert.deepEqual(await loadAutopilot(d1), AUTOPILOT_OFF);
+  assert.deepEqual(cleanAutopilot({ grok: 'yes', dup: 1, cap: true }), { grok: false, dup: false, cap: true, botkb: false });
+  await saveAutopilot(d1, { grok: true, dup: true, cap: true, botkb: true });
+  assert.deepEqual(await saveAutopilot(d1, { cap: false }), { grok: true, dup: true, cap: false, botkb: true });
+  assert.deepEqual(await loadAutopilot(d1), { grok: true, dup: true, cap: false, botkb: true });
+});
+
+test('autopilot: the oldest open copy question of the last day, the oldest open (Grok) proposal', async () => {
+  const { d1, raw } = sqliteD1(schema);
+  const now = new Date('2026-12-01T03:00:00Z');
+  raw.exec(`INSERT INTO proposals VALUES
+    ('old', '2026-11-29T13:00:00Z', 'dup', 'pending'),
+    ('a', '2026-11-30T13:00:00Z', 'dup', 'pending'),
+    ('b', '2026-12-01T01:00:00Z', 'dup', 'pending'),
+    ('done', '2026-11-30T12:00:00Z', 'dup', 'approved'),
+    ('pause', '2026-11-30T12:00:00Z', 'pause', 'pending');
+    INSERT INTO grok_ads VALUES (7, 'running', '2026-11-29T00:00:00Z'), (9, 'proposed', '2026-11-30T05:00:00Z'), (8, 'proposed', '2026-11-30T06:00:00Z');`);
+  assert.equal((await nextDup(d1, now))?.id, 'a');
+  assert.equal((await nextGrok(d1))?.set_id, 9);
+});
