@@ -350,22 +350,49 @@ export async function addImageCandidate(db: D1Database, form: FormData, user: st
 
 /** The prompt staff paste into ChatGPT for an image of this product in this style. */
 /** What every ad picture must have (the room's prompt, its learned rewrite, and the (Grok) ad gate check the same). */
-export const AD_RULES = [
-  'ต้องมีคนใส่กางเกงจริง ครอปจากเอวลงหรือเห็นทั้งตัว เสื้อยืดเรียบ รองเท้าสีขาว กางเกงกินพื้นที่ 60–80% ของภาพ (ห้ามภาพกางเกงพับ/วางเฉย ๆ/แขวน)',
-  'ถ้าสินค้ามีหลายสี ให้โชว์ 2–3 สีเรียงกัน พร้อมชื่อสีกำกับ',
-  'แถบล่าง: SIZE ที่มี + เก็บเงินปลายทาง + แกะก่อนจ่ายได้',
-].join('\n');
+// Benz 2026-11-30: the first OpenAI picture was a T-shirt (TS-03) and came out with "ยีนส์" and waist sizes 28–38,
+// because these rules only knew jeans. The rules now follow what the product is.
+export type GarmentKind = 'bottom' | 'top';
+/** Jeans / trousers unless the name says it's a top (เสื้อ, shirt, hoodie, jacket, a TS- code). */
+export function garmentKind(p: { code: string; name?: string | null }): GarmentKind {
+  const s = `${p.code} ${p.name ?? ''}`;
+  if (/กางเกง|ยีนส์|jeans|pants|ขาสั้น|ขายาว/i.test(s)) return 'bottom';
+  if (/เสื้อ|shirt|เชิ้ต|แจ็คเก็ต|แจ็กเก็ต|jacket|ฮู้ด|hood|^\s*TS-/i.test(s)) return 'top';
+  return 'bottom';
+}
+export const GARMENT: Record<GarmentKind, { word: string; product: string }> = {
+  bottom: { word: 'กางเกง', product: 'กางเกงยีนส์' },
+  top: { word: 'เสื้อ', product: 'เสื้อ' },
+};
+export function adRules(kind: GarmentKind): string {
+  const common = [
+    'ถ้าสินค้ามีหลายสี ให้โชว์ 2–3 สีเรียงกัน พร้อมชื่อสีกำกับ',
+    'ข้อความภาษาไทยบนภาพสั้น สะกดถูกทุกคำ',
+  ];
+  return (kind === 'top' ? [
+    'ต้องมีคนใส่เสื้อจริง เห็นครึ่งตัวบนหรือทั้งตัว เสื้อกินพื้นที่ 60–80% ของภาพ (ห้ามภาพเสื้อพับ/วางเฉย ๆ/แขวน) ถ้ามีหลายคนต้องเป็นคนละคน ไม่ใช่คนเดิมซ้ำ',
+    ...common,
+    'ข้อความบนภาพพูดถึงเสื้อเท่านั้น ห้ามมีคำว่ายีนส์/กางเกง และห้ามไซซ์เอว (28–38)',
+    'แถบล่าง: ไซซ์เสื้อตามที่ร้านแจ้งเท่านั้น (ถ้าไม่รู้ให้เขียนแค่ "มีหลายไซซ์") + เก็บเงินปลายทาง + แกะก่อนจ่ายได้',
+  ] : [
+    'ต้องมีคนใส่กางเกงจริง ครอปจากเอวลงหรือเห็นทั้งตัว เสื้อยืดเรียบ รองเท้าสีขาว กางเกงกินพื้นที่ 60–80% ของภาพ (ห้ามภาพกางเกงพับ/วางเฉย ๆ/แขวน)',
+    ...common,
+    'แถบล่าง: SIZE ที่มี + เก็บเงินปลายทาง + แกะก่อนจ่ายได้',
+  ]).join('\n');
+}
+/** The jeans rules (most products); use adRules(garmentKind(product)) where the product is known. */
+export const AD_RULES = adRules('bottom');
 
 export async function imagePrompt(db: D1Database, code: string, styleId: number): Promise<string> {
   const [product, card] = await Promise.all([listProducts(db, code, true).then((l) => l[0]), db.prepare('SELECT * FROM style_cards WHERE id = ?').bind(styleId).first<StyleCard>()]);
   if (!product) throw new BadRequest('ไม่พบรหัสสินค้านี้');
   if (!card) throw new BadRequest('ไม่พบสไตล์นี้');
   return [
-    `ทำภาพโฆษณา Facebook (สี่เหลี่ยมจัตุรัส 1080×1080) ของกางเกงยีนส์ในรูปที่แนบมา (${product.code} ${product.name})`,
+    `ทำภาพโฆษณา Facebook (สี่เหลี่ยมจัตุรัส 1080×1080) ของ${GARMENT[garmentKind(product)].product}ในรูปที่แนบมา (${product.code} ${product.name})`,
     `ห้ามเปลี่ยนตัวสินค้า: สีผ้า ทรง ตะเข็บ ป้าย ต้องเหมือนรูปที่แนบทุกประการ เปลี่ยนได้เฉพาะฉาก แสง มุม และองค์ประกอบรอบตัวสินค้า`,
     `สไตล์: ${card.name} — ${card.note || 'ตามรูปตัวอย่างที่แนบ'}`,
     // Benz 2026-11-09: a folded-jeans picture was rejected; what sells is the jeans worn, colours side by side, a big price.
-    AD_RULES,
+    adRules(garmentKind(product)),
     product.promo ? `ราคาบนภาพ (ตัวใหญ่ อ่านง่าย ตัวเลขเหลือง/ทองบนพื้นแดงหรือดำ ต้องตรงทุกตัวอักษร): "${product.promo}"` : 'ราคา: ใช้ราคาตามที่ร้านแจ้งเท่านั้น ถ้าไม่มีให้เว้นที่ไว้',
     'ไม่มีลายน้ำ ไม่มีโลโก้แบรนด์อื่น ห้ามอีโมจิไฟ 🔥',
   ].join('\n');
@@ -1010,8 +1037,9 @@ export async function learnedImagePrompt(env: StudioEnv, code: string, styleId: 
     realImageLessons(env.DB),
   ]);
   const tagLines = tags.map((t) => `- ${IMAGE_TAGS[t.dim]?.label ?? t.dim}: ${t.label} — โพสต์จริง ${t.posts} โพสต์${t.roas !== null ? ` ROAS ${t.roas.toFixed(2)} ค่าแอด ${Math.round(t.spend)}` : ''} · ในห้อง ชนะ ${t.wins} แพ้ ${t.losses}`).join('\n');
-  const out = await askClaude(env, 'คุณเขียน prompt ให้ ChatGPT ทำภาพโฆษณายีนส์ของร้านไทย จากสิ่งที่ร้านเรียนรู้มา', [
-    { type: 'text', text: `prompt ตั้งต้น (ต้องคงกฎเรื่องห้ามเปลี่ยนสินค้า และกฎภาพโฆษณานี้ไว้เสมอ:\n${AD_RULES}):\n${base}\n
+  const kind = garmentKind((await listProducts(env.DB, code, true))[0] ?? { code });
+  const out = await askClaude(env, `คุณเขียน prompt ให้ ChatGPT ทำภาพโฆษณา${GARMENT[kind].product}ของร้านเสื้อผ้าไทย จากสิ่งที่ร้านเรียนรู้มา สินค้าชิ้นนี้คือ${GARMENT[kind].product} ข้อความบนภาพต้องพูดถึง${GARMENT[kind].word}เท่านั้น`, [
+    { type: 'text', text: `prompt ตั้งต้น (ต้องคงกฎเรื่องห้ามเปลี่ยนสินค้า และกฎภาพโฆษณานี้ไว้เสมอ:\n${adRules(kind)}):\n${base}\n
 ${real ? `${real}
 ` : ''}## ภาพแบบไหนขายได้ (ป้ายภาพ × ROAS ของโพสต์ที่ยิงอยู่ ยอดแท็ก Meta 14 วัน; คุ้มทุน ~2.9) และชนะในห้องฝึก
 ${tagLines || '(ยังไม่มีข้อมูล)'}

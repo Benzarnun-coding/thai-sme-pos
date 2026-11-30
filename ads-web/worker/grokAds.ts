@@ -13,7 +13,7 @@
 //   5. stopExpired: after 14 days the campaign is paused and its 14-day numbers are reported.
 // Never touches a campaign it didn't create; the rules engine leaves these alone (no stage).
 
-import { AD_RULES, REASONS, askClaude, createSet, currentPlaybook, decideSet, imageBlock, listProducts, passedFor, productPhoto, readyProducts, judge, type StudioEnv } from './studio.ts';
+import { GARMENT, REASONS, adRules, garmentKind, askClaude, createSet, currentPlaybook, decideSet, imageBlock, listProducts, passedFor, productPhoto, readyProducts, judge, type StudioEnv } from './studio.ts';
 import { AI_JUDGE } from './playbookTrial.ts';
 import { applyMoves } from './db.ts';
 import { reviewAd, type ReviewMode, type Verdict } from './grokLoop.ts';
@@ -141,11 +141,13 @@ export function parseGate(text: string): { pass: boolean; why: string } | null {
  * picture is judged once; a failed one is never proposed.
  */
 export async function adGate(env: StudioEnv, imageId: number, promo: string): Promise<{ pass: boolean; why: string } | null> {
-  const img = await env.DB.prepare('SELECT full, mime, ai_check FROM creative_candidates WHERE id = ?1').bind(imageId).first<{ full: ArrayBuffer | number[] | null; mime: string | null; ai_check: string | null }>();
+  const img = await env.DB.prepare('SELECT code, product_name, full, mime, ai_check FROM creative_candidates WHERE id = ?1').bind(imageId).first<{ code: string; product_name: string | null; full: ArrayBuffer | number[] | null; mime: string | null; ai_check: string | null }>();
   if (!img?.full || !img.mime) return null;
-  const out = await askClaude(env, 'คุณคัดภาพโฆษณา Facebook ของร้านยีนส์ไทยก่อนลงแอด เข้มงวด ตอบตามสิ่งที่เห็นเท่านั้น', [
+  const kind = garmentKind({ code: img.code, name: img.product_name });
+  const g0 = GARMENT[kind];
+  const out = await askClaude(env, 'คุณคัดภาพโฆษณา Facebook ของร้านเสื้อผ้าไทยก่อนลงแอด เข้มงวด ตอบตามสิ่งที่เห็นเท่านั้น', [
     imageBlock(img.full, img.mime),
-    { type: 'text', text: `ตัดสินว่าภาพนี้ลงแอดได้ไหม ดูแค่ข้อหลัก 4 ข้อ:\n1. มีคนใส่กางเกงจริง (ไม่ใช่กางเกงพับ วางเฉย ๆ หรือแขวน)\n2. มีราคาบนภาพ อ่านออกชัด${promo ? ` และไม่ขัดกับโปร "${promo}"` : ''}\n3. สินค้าในภาพเป็นกางเกงยีนส์ ไม่ใช่สินค้าอื่น\n4. ไม่มีอีโมจิไฟ 🔥\npass = true ถ้าผ่านครบ 4 ข้อหลัก ข้อรองต่อไปนี้ไม่ทำให้ตก แค่เขียนไว้ใน why ถ้าขาด: ${AD_RULES.replace(/\n/g, ' / ')}\nตอบ JSON เท่านั้น: {"pass": true/false, "why": "<1 ประโยคภาษาไทย: ถ้าตก บอกข้อหลักที่ขาด ถ้าผ่าน บอกข้อรองที่ควรปรับ (ถ้ามี)>"}` },
+    { type: 'text', text: `ตัดสินว่าภาพนี้ลงแอดได้ไหม ดูแค่ข้อหลัก 4 ข้อ:\n1. มีคนใส่${g0.word}จริง (ไม่ใช่${g0.word}พับ วางเฉย ๆ หรือแขวน)\n2. มีราคาบนภาพ อ่านออกชัด${promo ? ` และไม่ขัดกับโปร "${promo}"` : ''}\n3. สินค้าในภาพเป็น${g0.product} ไม่ใช่สินค้าอื่น${kind === 'top' ? ' และข้อความบนภาพไม่ได้บอกว่าขายยีนส์/กางเกง' : ''}\n4. ไม่มีอีโมจิไฟ 🔥\npass = true ถ้าผ่านครบ 4 ข้อหลัก ข้อรองต่อไปนี้ไม่ทำให้ตก แค่เขียนไว้ใน why ถ้าขาด: ${adRules(kind).replace(/\n/g, ' / ')}\nตอบ JSON เท่านั้น: {"pass": true/false, "why": "<1 ประโยคภาษาไทย: ถ้าตก บอกข้อหลักที่ขาด ถ้าผ่าน บอกข้อรองที่ควรปรับ (ถ้ามี)>"}` },
   ], 1500, 'low');
   const g = parseGate(out.text);
   if (!g) return null;

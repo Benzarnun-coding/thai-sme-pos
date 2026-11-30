@@ -37,3 +37,15 @@ test('product search: exact code, then codes starting with the text (shorter fir
   assert.deepEqual(rankProducts(rows, 'ขาเดฟ').map((r) => r.code), ['801/1', '801/12']);
   assert.equal(rankProducts(rows, '').length, rows.length);
 });
+
+test('garment kind: tops get shirt rules, jeans keep the jeans rules (TS-03 came out with "ยีนส์" and waist sizes)', async () => {
+  const { garmentKind, adRules, AD_RULES } = await import('./studio.ts');
+  assert.equal(garmentKind({ code: 'TS-03', name: 'STM เสื้อยืด 23 สี - Cotton Premium' }), 'top');
+  assert.equal(garmentKind({ code: '501/3', name: 'ยีนส์กระบอกเล็ก ผ้ายืด' }), 'bottom');
+  assert.equal(garmentKind({ code: '801', name: '' }), 'bottom');
+  assert.equal(garmentKind({ code: 'X1', name: 'เสื้อเชิ้ตยีนส์' }), 'bottom'); // a jeans word wins: unclear names stay on the rules that sell
+  assert.match(adRules('top'), /ใส่เสื้อจริง/);
+  assert.match(adRules('top'), /ห้ามมีคำว่ายีนส์/);
+  assert.doesNotMatch(adRules('top'), /ใส่กางเกงจริง/);
+  assert.equal(AD_RULES, adRules('bottom'));
+});
