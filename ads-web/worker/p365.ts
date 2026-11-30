@@ -28,6 +28,8 @@ export interface UploadedOrder {
   paid_at?: string | null;
   item_detail?: string | null;
   profile_name?: string | null;   // hashed on arrival, never stored
+  /** Only from the system's own Page365 fetch (p365Fetch.ts), never from a browser upload: the hash already made. */
+  name_hash?: string | null;
 }
 
 export interface OrderItem { code: string; sku: string; name: string; qty: number; price: number }
@@ -116,7 +118,7 @@ export async function normaliseOrders(input: UploadedOrder[], salt: string): Pro
       paid_at: o.paid_at ? parseExportTime(String(o.paid_at))?.toISOString() ?? null : null,
       units: items.reduce((n, it) => n + it.qty, 0),
       items,
-      name_hash: await hashName(o.profile_name, salt),
+      name_hash: o.profile_name ? await hashName(o.profile_name, salt) : o.name_hash ?? null,
       campaign_id: null,
       match: 'none',
     });

@@ -54,11 +54,12 @@ import { dayNet, goalLastDay, goalStatus, monthDates, nextCap, type DayNet, type
 import { approvalsEnabled, blockedByKillSwitch, claimDup, editMessage, expireOld, idList, postToDeciders, recentlyAsked, postProposal, postUploadReminder, saveProposals, uploadReminderMessage, verifyDiscord, type Proposal } from './discord.ts';
 import { hourCheck, hourCheckText } from './hourCheck.ts';
 import { syncP365Costs } from './p365Costs.ts';
+import { AUTO_BY, compareDay, DRY_KEY, fetchOn, LIVE_KEY, loadJob, manualFileFor, newJob, p365Deps, saveJob, setFetchOn, step as fetchJobStep, uploadedBy, type FetchJob } from './p365Fetch.ts';
 import { applyCardCorrections, CARD_REASON, cardCorrectionOn, cardCorrections } from './billCards.ts';
 import { actualByCampaign, loadOrders, loadUploads, normaliseOrders, orderFees, recreditDates, saveOrders, type UploadedOrder } from './p365.ts';
 import { loadRepeat, repeatLine } from './repeatBuyers.ts';
 import { catalogFor, checkNotes, loadNote, loadNotes, markFill, noteDays, withCatalog } from './orderNotes.ts';
-import { applyFill, findDraft, planFill, sessionStatus, P365Error } from './p365fill.ts';
+import { applyFill, call as p365Call, findDraft, planFill, sessionStatus, P365Error } from './p365fill.ts';
 import { cleanupDrafts, cleanupOn, setCleanup } from './draftCleanup.ts';
 import { correctionOn, previewCorrections, setCorrection } from './noteCorrection.ts';
 import { caseForwardStatus, setCaseForward } from './caseForward.ts';
@@ -73,7 +74,7 @@ import * as imageAi from './openaiImage.ts';
 import * as autopilot from './autopilot.ts';
 import { findIssues, gatherFacts, watchMessage } from './watchdog.ts';
 import { autoSendMode, dryList as autoSendDry, WAIT_MIN as AUTO_SEND_WAIT } from './autoSend.ts';
-import { pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
+import { nameHashes, pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
 import { BadRequest, validateWebCost, validateCampaignSetting, validateSection, validateSettings, validateStage } from './validate.ts';
 
 export interface Env {
@@ -497,6 +498,8 @@ export default {
       ctx.waitUntil(watchdog(env).catch((err) => console.error('watchdog', err)));
     } else if (event.cron === MORNING_CRON) {
       ctx.waitUntil((async () => {
+        // Yesterday's Page365 orders fetched by the system (p365Fetch.ts, switch off by default): one step per tick.
+        if (await morningFetch(env, ctx).catch((err) => { console.error('p365 fetch', err); return false; })) return;
         const now = new Date();
         const [s, done, fileIn] = await Promise.all([loadSettings(env.DB), morningDone(env.DB, now), yesterdayFileIn(env.DB, now)]);
         const next = morningDecision({ wait: s.guardrails.morning_wait === true, now, done, fileIn });
@@ -764,27 +767,33 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   // ---- Page365 orders (daily export uploaded from the dashboard) ----
   if (path === '/api/p365/upload' && method === 'POST') {
     const input = await body();
-    const list: UploadedOrder[] = Array.isArray(input?.orders) ? input.orders : [];
+    // name_hash is only taken from the system's own fetch; a browser sends the profile name (hashed here).
+    const list: UploadedOrder[] = Array.isArray(input?.orders) ? input.orders.map(({ name_hash: _h, ...o }: UploadedOrder) => o) : [];
     if (!list.length) throw new BadRequest('ไม่พบออเดอร์ในไฟล์');
     if (list.length > 5000) throw new BadRequest('ไฟล์ใหญ่เกินไป (เกิน 5,000 ออเดอร์)');
-    const { orders, errors, skipped } = await normaliseOrders(list, env.META_WEBHOOK_VERIFY_TOKEN ?? '');
-    if (!orders.length) throw new BadRequest(errors[0] ?? 'อ่านออเดอร์ไม่ได้');
-    await saveOrders(env.DB, orders, user);
-    const dates = [...new Set(orders.map((o) => o.date))].sort();
-    const credits = await recreditDates(env.DB, dates);
-    // The day's real totals, so the actual-vs-Meta comparison fills itself in.
-    const now = new Date().toISOString();
-    await env.DB.batch(dates.map((d) => {
-      const os = orders.filter((o) => o.date === d);
-      return env.DB.prepare(`INSERT INTO actual_sales (date, orders, pieces, revenue, note, updated_by, updated_at) VALUES (?, ?, ?, ?, 'จากไฟล์ Page365', ?, ?)
-        ON CONFLICT(date) DO UPDATE SET orders = excluded.orders, pieces = excluded.pieces, revenue = excluded.revenue, note = excluded.note, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
-        .bind(d, os.length, os.reduce((n, o) => n + o.units, 0), os.reduce((n, o) => n + o.total, 0), user, now);
-    }));
-    await audit(env.DB, user, 'p365.upload', dates.join(','), { orders: orders.length, errors: errors.length, skipped, credits });
-    // Our ทุน follows Page365 wherever it differs (p365Costs.ts, Benz 27 Oct).
-    const costs = await syncP365Costs(env.DB, user, { apply: true }).catch((err) => { console.error('p365 costs', err); return null; });
-    ctx.waitUntil(Promise.all(dates.map((d) => salesDigest(env, d).catch((err) => console.error('digest', err)))));
-    return json({ dates, orders: orders.length, errors, skipped, credits, costs: costs && { changed: costs.changes.length, missing: costs.missing.map((m) => m.key) } });
+    try { return json(await ingestOrders(env, ctx, list, user)); } catch (err: any) { if (err instanceof IngestError) throw new BadRequest(err.message); throw err; }
+  }
+  // Page365 orders fetched by the system (p365Fetch.ts): switch (owner), status, and a dry run step against the uploaded file.
+  if (path === '/api/p365/fetch' && method === 'GET') {
+    const [on, live, dry] = await Promise.all([fetchOn(env.DB), loadJob(env.DB, LIVE_KEY), loadJob(env.DB, DRY_KEY)]);
+    return json({ on, live: live && jobView(live), dry: dry && jobView(dry) });
+  }
+  if (path === '/api/p365/fetch' && method === 'PUT') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    const on = (await body())?.on === true;
+    await setFetchOn(env.DB, on);
+    await audit(env.DB, user, 'p365.fetch', on ? 'on' : 'off', {});
+    return json({ on });
+  }
+  if (path === '/api/p365/fetch/dry' && method === 'POST') {
+    const input = await body();
+    const date = String(input?.date ?? '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date >= bkkDate(0)) throw new BadRequest('เลือกวันที่ผ่านมาแล้ว');
+    let job = await loadJob(env.DB, DRY_KEY);
+    if (!job || job.date !== date || input?.restart === true) job = newJob(date, true);
+    if (job.phase !== 'done') job = await fetchStep(env, ctx, job);
+    await saveJob(env.DB, DRY_KEY, job);
+    return json(jobView(job));
   }
   // What our ทุน would change to from Page365's costs (p365Costs.ts); POST applies it now (the upload also does).
   if (path === '/api/p365/costs' && (method === 'GET' || method === 'POST')) {
@@ -2623,6 +2632,89 @@ async function scaleCheck(env: Env): Promise<{ asked: boolean; reason: string }>
 const thaiDay = (date: string) => new Date(`${date}T00:00:00+07:00`).toLocaleDateString('th-TH', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Bangkok' });
 
 /** 10:00: yesterday's file still missing → tag the uploaders with buttons (bot), else a plain webhook note. */
+class IngestError extends Error {}
+
+/**
+ * Orders into the books, the same way for a file a person uploaded and for the system's own Page365 fetch:
+ * normalise (names hashed, exchange slips skipped) → save → credit to campaigns → the day's actual_sales →
+ * Page365 costs → the Discord digest. A person's file replaces a day the system fetched, whole.
+ */
+async function ingestOrders(env: Env, ctx: ExecutionContext, list: UploadedOrder[], by: string) {
+  const { orders, errors, skipped } = await normaliseOrders(list, env.META_WEBHOOK_VERIFY_TOKEN ?? '');
+  if (!orders.length) throw new IngestError(errors[0] ?? 'อ่านออเดอร์ไม่ได้');
+  const dates = [...new Set(orders.map((o) => o.date))].sort();
+  if (by !== AUTO_BY) {
+    await env.DB.prepare(`DELETE FROM p365_orders WHERE date IN (SELECT date FROM p365_uploads WHERE uploaded_by = ? AND date IN (SELECT value FROM json_each(?)))`)
+      .bind(AUTO_BY, JSON.stringify(dates)).run();
+  }
+  await saveOrders(env.DB, orders, by);
+  const credits = await recreditDates(env.DB, dates);
+  // The day's real totals, so the actual-vs-Meta comparison fills itself in.
+  const now = new Date().toISOString();
+  const note = by === AUTO_BY ? 'ดึงจาก Page365 เอง' : 'จากไฟล์ Page365';
+  await env.DB.batch(dates.map((d) => {
+    const os = orders.filter((o) => o.date === d);
+    return env.DB.prepare(`INSERT INTO actual_sales (date, orders, pieces, revenue, note, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(date) DO UPDATE SET orders = excluded.orders, pieces = excluded.pieces, revenue = excluded.revenue, note = excluded.note, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
+      .bind(d, os.length, os.reduce((n, o) => n + o.units, 0), os.reduce((n, o) => n + o.total, 0), note, by, now);
+  }));
+  await audit(env.DB, by, 'p365.upload', dates.join(','), { orders: orders.length, errors: errors.length, skipped, credits });
+  // Our ทุน follows Page365 wherever it differs (p365Costs.ts, Benz 27 Oct).
+  const costs = await syncP365Costs(env.DB, by, { apply: true }).catch((err) => { console.error('p365 costs', err); return null; });
+  ctx.waitUntil(Promise.all(dates.map((d) => salesDigest(env, d).catch((err) => console.error('digest', err)))));
+  return { dates, orders: orders.length, errors, skipped, credits, costs: costs && { changed: costs.changes.length, missing: costs.missing.map((m) => m.key) } };
+}
+
+/** One step of a Page365 fetch job; when the bills are all read, the dry job gets its comparison with the uploaded file. */
+async function fetchStep(env: Env, ctx: ExecutionContext, job: FetchJob): Promise<FetchJob> {
+  if (job.phase !== 'ready') await fetchJobStep(job, p365Deps(env, (path) => p365Call(env, path), (psids, max) => nameHashes(env, psids, max)));
+  if (job.phase !== 'ready') return job;
+  const { orders } = await normaliseOrders(job.orders, env.META_WEBHOOK_VERIFY_TOKEN ?? '');
+  const day = orders.filter((o) => o.date === job.date);
+  const by = await uploadedBy(env.DB, job.date);
+  const file = manualFileFor(by) ? await loadOrders(env.DB, [job.date]) : null;
+  job.compare = compareDay(job.date, day, file, job.excluded);
+  if (job.dry) {
+    job.result = { saved: false, why: 'ทดลอง — ไม่ได้บันทึก', orders: day.length };
+  } else if (manualFileFor(by)) {
+    job.result = { saved: false, why: `มีไฟล์ที่อัปโหลดแล้ว (${by}) — ใช้ไฟล์นั้น`, orders: day.length };
+  } else if (!day.length) {
+    job.result = { saved: false, why: 'ไม่พบออเดอร์ของวันนั้นใน Page365', orders: 0 };
+  } else {
+    await ingestOrders(env, ctx, job.orders, AUTO_BY);
+    job.result = { saved: true, why: 'บันทึกแล้ว', orders: day.length };
+  }
+  job.phase = 'done';
+  job.finished_at = new Date().toISOString();
+  job.orders = []; // done: the books hold them; keep only the summary
+  return job;
+}
+
+/** What the dashboard sees of a job (no orders, no PSIDs). */
+function jobView(job: FetchJob) {
+  const { orders, pending, costs, excluded, ...rest } = job;
+  return { ...rest, read: orders.length, pending: pending.length, excluded: excluded.length };
+}
+
+/**
+ * Morning tick (every 10 min 08:00–13:50) with the switch on: yesterday not in the books yet → one fetch step.
+ * Returns true when it used this tick (the rule run then waits for the next tick, inside the 50-request limit).
+ */
+async function morningFetch(env: Env, ctx: ExecutionContext): Promise<boolean> {
+  if (!(await fetchOn(env.DB))) return false;
+  const date = bkkDate(1);
+  let job = await loadJob(env.DB, LIVE_KEY);
+  if (job?.date === date && job.phase === 'done') return false;
+  if (manualFileFor(await uploadedBy(env.DB, date))) return false;
+  if (!job || job.date !== date) job = newJob(date, false);
+  if (job.error && job.steps >= 20) return false; // gave up for today: the 10:00 reminder asks เคน
+  job.error = null;
+  job = await fetchStep(env, ctx, job);
+  await saveJob(env.DB, LIVE_KEY, job);
+  if (job.error) console.error('p365 fetch', job.error);
+  return true;
+}
+
 async function uploadReminder(env: Env): Promise<void> {
   const date = bkkDate(1);
   if ((await loadUploads(env.DB, [date])).has(date)) return;

@@ -247,6 +247,13 @@ export type SalesCalc =
 
 export interface P365Upload { date: string; orders: number; uploaded_at: string; uploaded_by: string; credits: { customer: number; exact: number; approx: number; none: number }; revenue: number; units: number }
 export interface P365Order { fees: number; order_no: string; date: string; created_at: string; total: number; subtotal: number | null; discount: number | null; shipping: number | null; cost: number | null; payment: string | null; paid_at: string | null; units: number; items: { code: string; sku: string; name: string; qty: number; price: number }[]; campaign_id: string | null; match: 'customer' | 'exact' | 'approx' | 'none' }
+export interface P365FetchTotals { orders: number; revenue: number; units: number; shipping: number; cost: number; cost_known: number; cod: number; hashed: number }
+export interface P365FetchJob {
+  date: string; dry: boolean; started_at: string; finished_at: string | null; phase: string; page: number; requests: number; steps: number; error: string | null;
+  read: number; pending: number; excluded: number;
+  result: { saved: boolean; why: string; orders: number } | null;
+  compare: { date: string; fetched: P365FetchTotals; file: P365FetchTotals | null; only_fetched: string[]; only_file: string[]; differ: { order_no: string; fields: string[] }[]; same_customer: number; other_customer: number; excluded: { stage: string; n: number }[] } | null;
+}
 export interface UploadedOrder { order_no: string; created_at: string; total: number; subtotal?: number | null; discount?: number | null; shipping?: number | null; cost?: number | null; payment?: string | null; paid_at?: string | null; item_detail?: string | null; profile_name?: string | null }
 
 export interface SalesRow {
@@ -479,6 +486,9 @@ export const api = {
   webhook: () => call<WebhookStatus>('GET', '/api/webhook'),
   orderNoteMisses: () => call<{ misses: { mid: string; at: string; text: string; alerted_at: string | null; resolved_at: string | null }[] }>('GET', '/api/order-notes/misses'),
   orderNoteDays: () => call<{ days: { date: string; notes: number }[] }>('GET', '/api/order-notes/days'),
+  p365Fetch: () => call<{ on: boolean; live: P365FetchJob | null; dry: P365FetchJob | null }>('GET', '/api/p365/fetch'),
+  p365FetchSwitch: (on: boolean) => call<{ on: boolean }>('PUT', '/api/p365/fetch', { on }),
+  p365FetchDry: (date: string, restart = false) => call<P365FetchJob>('POST', '/api/p365/fetch/dry', { date, restart }),
   p365Session: () => call<{ ok: boolean; error: string | null }>('GET', '/api/p365/session'),
   fillPlan: (mid: string) => call<FillPlan>('GET', `/api/order-notes/plan?mid=${encodeURIComponent(mid)}`),
   fillNote: (mid: string, opts: { address?: PlanAddress | null; allow_warnings?: boolean } = {}) => call<{ ok: true; order_no: number; total: number }>('POST', '/api/order-notes/fill', { mid, ...opts }),

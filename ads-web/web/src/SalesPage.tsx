@@ -2,7 +2,7 @@
 // product cost, ad spend, profit — with the working for each row and a CSV for Excel.
 
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { api, WINDOW_LABEL, type ActualSales, type ConversionCampaign, type Overview, type P365Upload, type ReferralSummary, type SalesRow, type UploadedOrder, type Window } from './api.ts';
+import { api, WINDOW_LABEL, type ActualSales, type ConversionCampaign, type Overview, type P365FetchJob, type P365Upload, type ReferralSummary, type SalesRow, type UploadedOrder, type Window } from './api.ts';
 import { readFirstSheet } from './xlsx.ts';
 import { stageLabel } from './actions.tsx';
 import { baht, num, profitTone, roasTone, when } from './fmt.ts';
@@ -612,7 +612,7 @@ function P365UploadCard({ window, onUploaded, campaignName }: { window: Window; 
                   <td className="num">{num(u.units)}</td>
                   <td className="num">{num(u.credits.customer + u.credits.exact + u.credits.approx)}<span className="muted small"> ({u.credits.customer} ลูกค้า · {u.credits.exact} เวลา/ยอด · {u.credits.approx} ประมาณ)</span></td>
                   <td className="num">{num(u.credits.none)}</td>
-                  <td className="small muted">{when(u.uploaded_at)} · {u.uploaded_by}</td>
+                  <td className="small muted">{when(u.uploaded_at)} · {u.uploaded_by === 'auto:page365' ? 'ระบบดึงจาก Page365' : u.uploaded_by}</td>
                 </tr>
               ))}
             </tbody>
@@ -623,6 +623,86 @@ function P365UploadCard({ window, onUploaded, campaignName }: { window: Window; 
           </div>
         </div>
       )}
+      <P365FetchBox latest={list.find((u) => u.uploaded_by !== 'auto:page365')?.date ?? null} />
     </section>
+  );
+}
+
+/**
+ * The system fetching yesterday's orders from Page365 itself (worker/p365Fetch.ts), switched off until Benz turns it on.
+ * Dry run: fetch a day that เคน already uploaded and compare (nothing saved).
+ */
+function P365FetchBox({ latest }: { latest: string | null }) {
+  const { toast } = useUi();
+  const [state, setState] = useState<{ on: boolean; live: P365FetchJob | null; dry: P365FetchJob | null } | null>(null);
+  const [busy, setBusy] = useState('');
+  const load = () => api.p365Fetch().then(setState).catch(() => setState(null));
+  useEffect(() => { load(); }, []);
+
+  async function dryRun() {
+    const date = latest;
+    if (!date) return;
+    let job: P365FetchJob | null = null;
+    try {
+      for (let i = 0; i < 15; i++) {
+        setBusy(`กำลังดึง ${thaiDay(date)}… (รอบ ${i + 1})`);
+        job = await api.p365FetchDry(date, i === 0);
+        if (job.error || job.phase === 'done') break;
+      }
+      if (job?.error) toast(job.error, 'bad');
+      await load();
+    } catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(''); }
+  }
+  async function toggle() {
+    if (!state) return;
+    try { await api.p365FetchSwitch(!state.on); await load(); } catch (e: any) { toast(e.message, 'bad'); }
+  }
+  if (!state) return null;
+  const dry = state.dry;
+  const c = dry?.compare;
+  const row = (label: string, f: (t: NonNullable<typeof c>['fetched']) => string) => c && (
+    <tr><td>{label}</td><td className="num">{c.file ? f(c.file) : '–'}</td><td className="num strong">{f(c.fetched)}</td></tr>
+  );
+  return (
+    <div className="banner" style={{ marginTop: 12 }}>
+      <div className="row gap wrap" style={{ alignItems: 'center' }}>
+        <b>ให้ระบบดึงออเดอร์เมื่อวานจาก Page365 เอง</b>
+        <span className={state.on ? 'good' : 'muted'}>{state.on ? 'เปิดอยู่' : 'ปิดอยู่'}</span>
+        <button className="ghost small" disabled={!!busy || !latest} onClick={dryRun}>{busy || `ทดลองดึง ${latest ? thaiDay(latest) : ''} เทียบไฟล์ที่อัป`}</button>
+        <button className="ghost small" onClick={toggle}>{state.on ? 'ปิด' : 'เปิด'} (เจ้าของ)</button>
+      </div>
+      <div className="muted small" style={{ margin: '4px 0' }}>
+        เปิดแล้ว: ทุกเช้าตั้งแต่ 08:00 ระบบอ่านบิลของเมื่อวานจาก Page365 (อ่านอย่างเดียว ทีละ ~40 บิลทุก 10 นาที) แล้วบันทึกเหมือนอัปไฟล์ · ไม่นับบิลร่าง/ยกเลิก/หมดอายุ · ไม่อ่านชื่อลูกค้า (ใช้ hash ที่ระบบมีจากแชท) · ถ้าเคนอัปไฟล์ของวันนั้น ไฟล์ชนะเสมอ
+        {state.live && <> · ล่าสุด {thaiDay(state.live.date)}: {state.live.result?.why ?? (state.live.error ? `ผิดพลาด: ${state.live.error}` : `กำลังดึง (อ่านแล้ว ${state.live.read} บิล)`)}</>}
+      </div>
+      {dry && (
+        <div className="small">
+          ทดลอง {thaiDay(dry.date)}: {dry.phase === 'done' ? `อ่าน ${num(dry.requests)} ครั้ง` : `ยังไม่จบ (${dry.phase}, ค้าง ${dry.pending} บิล)`}{dry.error ? ` · ${dry.error}` : ''}
+          {c && (
+            <>
+              <table className="data-table" style={{ maxWidth: 520, margin: '6px 0' }}>
+                <thead><tr><th></th><th className="num">ไฟล์ที่เคนอัป</th><th className="num">ระบบดึงเอง</th></tr></thead>
+                <tbody>
+                  {row('ออเดอร์', (t) => num(t.orders))}
+                  {row('ยอดขาย', (t) => baht(t.revenue))}
+                  {row('ตัว', (t) => num(t.units))}
+                  {row('ค่าส่ง (COD +50)', (t) => baht(t.shipping))}
+                  {row('ทุน', (t) => `${baht(t.cost)} (${num(t.cost_known)} บิล)`)}
+                  {row('COD', (t) => num(t.cod))}
+                  {row('มี hash ลูกค้า', (t) => num(t.hashed))}
+                </tbody>
+              </table>
+              <div className="muted">
+                ลูกค้าตรงกัน {num(c.same_customer)} · ต่างกัน {num(c.other_customer)}
+                {c.excluded.length > 0 && <> · ไม่นับ {c.excluded.map((e) => `${e.stage} ${e.n}`).join(', ')}</>}
+                {c.only_file.length > 0 && <> · มีแต่ในไฟล์: {c.only_file.slice(0, 15).join(', ')}{c.only_file.length > 15 ? '…' : ''}</>}
+                {c.only_fetched.length > 0 && <> · มีแต่ที่ดึง: {c.only_fetched.slice(0, 15).join(', ')}{c.only_fetched.length > 15 ? '…' : ''}</>}
+              </div>
+              {c.differ.length > 0 && <div className="muted">ตัวเลขต่างกัน {c.differ.length} บิล: {c.differ.slice(0, 8).map((d) => `#${d.order_no} ${d.fields.join(', ')}`).join(' · ')}</div>}
+            </>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
