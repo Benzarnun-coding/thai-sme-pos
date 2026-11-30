@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AUDIT_ACTION, autoImage, bkkDayStart, cleanSettings, costOf, imageAiStatus, inWorkHours, makeImage } from './openaiImage.ts';
+import { AUDIT_ACTION, autoImage, bkkDayStart, cleanSettings, costOf, imageAiStatus, inWorkHours, keyStatus, makeImage, removeKey, saveKey, withOpenAiKey } from './openaiImage.ts';
 import { sqliteD1 } from './sqliteD1.ts';
 
 const schema = `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -83,3 +83,21 @@ test('hourly picture: stops at the daily cap and when switched off', async () =>
 });
 
 function made_id(raw: any): number { return (raw.prepare('SELECT max(id) AS id FROM creative_candidates').get() as any).id; }
+
+test('key from the page: checked with OpenAI first, never returned, a Worker secret wins', async () => {
+  const { d1 } = sqliteD1(schema + `CREATE TABLE app_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL);`);
+  const key = 'sk-proj-' + 'a'.repeat(40) + 'WXYZ';
+  const ok = (async () => new Response('{}')) as unknown as typeof fetch;
+  const refused = (async () => new Response('{}', { status: 401 })) as unknown as typeof fetch;
+  await assert.rejects(saveKey(d1, 'hello', 'benz', ok), /sk-/);
+  await assert.rejects(saveKey(d1, key, 'benz', refused), /ไม่รับกุญแจ/);
+  assert.equal((await keyStatus({ DB: d1 })).source, null);
+  await saveKey(d1, ` "${key}" `, 'benz', ok);
+  const st = await keyStatus({ DB: d1 });
+  assert.deepEqual({ source: st.source, last4: st.last4, set_by: st.set_by }, { source: 'page', last4: 'WXYZ', set_by: 'benz' });
+  assert.ok(!JSON.stringify(st).includes(key));
+  assert.equal((await withOpenAiKey<{ DB: D1Database; OPENAI_API_KEY?: string }>({ DB: d1 })).OPENAI_API_KEY, key);
+  assert.equal((await withOpenAiKey({ DB: d1, OPENAI_API_KEY: 'sk-secret' })).OPENAI_API_KEY, 'sk-secret');
+  await removeKey(d1);
+  assert.equal((await withOpenAiKey<{ DB: D1Database; OPENAI_API_KEY?: string }>({ DB: d1 })).OPENAI_API_KEY, undefined);
+});

@@ -154,3 +154,46 @@ export async function autoImage(
   await deps.check(id).catch(() => null); // a failed check never loses the picture; the page has "ตรวจใหม่"
   return { id, code: task.code, key: task.key, cost };
 }
+
+// ---- the key pasted on the Settings page (table app_secrets, migration 0076) ----
+
+export const KEY_NAME = 'OPENAI_API_KEY';
+
+/** The env with the OpenAI key filled in: the Worker secret if set, else the one pasted on the Settings page. */
+export async function withOpenAiKey<E extends ImageAiEnv>(env: E): Promise<E> {
+  if (env.OPENAI_API_KEY) return env;
+  const r = await env.DB.prepare('SELECT value FROM app_secrets WHERE name = ?').bind(KEY_NAME).first<{ value: string }>().catch(() => null);
+  return r?.value ? { ...env, OPENAI_API_KEY: r.value } : env;
+}
+
+/** What the Settings page may see: where the key comes from and its last 4 characters, never the key. */
+export async function keyStatus(env: ImageAiEnv): Promise<{ source: 'secret' | 'page' | null; last4: string | null; set_by: string | null; set_at: string | null }> {
+  if (env.OPENAI_API_KEY) return { source: 'secret', last4: env.OPENAI_API_KEY.slice(-4), set_by: null, set_at: null };
+  const r = await env.DB.prepare('SELECT value, set_by, set_at FROM app_secrets WHERE name = ?').bind(KEY_NAME).first<{ value: string; set_by: string; set_at: string }>().catch(() => null);
+  return r ? { source: 'page', last4: r.value.slice(-4), set_by: r.set_by, set_at: r.set_at } : { source: null, last4: null, set_by: null, set_at: null };
+}
+
+/** The shape of an OpenAI secret key; whitespace and quotes from copying are dropped. */
+export function cleanKey(x: unknown): string | null {
+  const k = String(x ?? '').trim().replace(/^["']|["']$/g, '');
+  return /^sk-[A-Za-z0-9_-]{20,300}$/.test(k) ? k : null;
+}
+
+/**
+ * Saves a pasted key after OpenAI accepts it (GET /v1/models: free, needs a valid key). `check` is the fetch to use
+ * (tests). Throws a Thai message when it's not a key or OpenAI refuses it.
+ */
+export async function saveKey(db: D1Database, raw: unknown, user: string, check: typeof fetch = fetch): Promise<void> {
+  const key = cleanKey(raw);
+  if (!key) throw new Error('ไม่ใช่กุญแจ OpenAI (ต้องขึ้นต้นด้วย sk-)');
+  const res = await check('https://api.openai.com/v1/models', { headers: { Authorization: `Bearer ${key}` } }).catch(() => null);
+  if (!res) throw new Error('ติดต่อ OpenAI ไม่ได้ ลองใหม่อีกครั้ง');
+  if (res.status === 401) throw new Error('OpenAI ไม่รับกุญแจนี้ (ผิดหรือถูกยกเลิกแล้ว)');
+  if (!res.ok) throw new Error(`OpenAI ตอบ HTTP ${res.status}`);
+  await db.prepare('INSERT INTO app_secrets (name, value, set_by, set_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(name) DO UPDATE SET value = excluded.value, set_by = excluded.set_by, set_at = excluded.set_at')
+    .bind(KEY_NAME, key, user, new Date().toISOString()).run();
+}
+
+export async function removeKey(db: D1Database): Promise<void> {
+  await db.prepare('DELETE FROM app_secrets WHERE name = ?').bind(KEY_NAME).run();
+}

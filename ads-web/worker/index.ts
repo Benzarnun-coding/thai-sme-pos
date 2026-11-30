@@ -247,8 +247,9 @@ async function loadBrief(env: Env) {
 async function studioCron(env: Env, limit = 2): Promise<void> {
   const cfg = await grokAds.loadStudioAds(env.DB);
   // The site makes one picture itself for the first task of "งานวันนี้ของ Grok" (OpenAI; off without OPENAI_API_KEY).
-  if (env.OPENAI_API_KEY) {
-    const made = await loadBrief(env).then((b) => imageAi.autoImage(env, b.tasks, {
+  const ai = await imageAi.withOpenAiKey(env);
+  if (ai.OPENAI_API_KEY) {
+    const made = await loadBrief(env).then((b) => imageAi.autoImage(ai, b.tasks, {
       prompt: (code, styleId) => studio.learnedImagePrompt(env, code, styleId).then((r) => r.prompt),
       productName: (code) => studio.listProducts(env.DB, code, true).then((l) => l[0]?.name ?? ''),
       check: (id) => studio.checkImage(env, id),
@@ -1108,10 +1109,24 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   }
   if (path === '/api/studio/image-prompt' && method === 'GET') return json(await studio.learnedImagePrompt(env, url.searchParams.get('code') ?? '', Number(url.searchParams.get('style_id'))));
   // The site makes the picture itself (OpenAI); off without OPENAI_API_KEY, capped per day.
-  if (path === '/api/studio/image-ai' && method === 'GET') return json(await imageAi.imageAiStatus(env));
+  if (path === '/api/studio/image-ai' && method === 'GET') return json(await imageAi.imageAiStatus(await imageAi.withOpenAiKey(env)));
+  // The OpenAI key pasted on the Settings page (owners); the key itself never comes back.
+  if (path === '/api/openai-key' && method === 'GET') return json(await imageAi.keyStatus(env));
+  if (path === '/api/openai-key' && method === 'POST') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    await imageAi.saveKey(env.DB, (await body())?.key, user).catch((err) => { throw new BadRequest(err?.message ?? String(err)); });
+    await audit(env.DB, user, 'openai.key.set', 'app_secrets', {});
+    return json(await imageAi.keyStatus(env));
+  }
+  if (path === '/api/openai-key' && method === 'DELETE') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    await imageAi.removeKey(env.DB);
+    await audit(env.DB, user, 'openai.key.removed', 'app_secrets', {});
+    return json(await imageAi.keyStatus(env));
+  }
   if (path === '/api/studio/image-ai' && method === 'POST') {
     const b = await body();
-    return await imageAi.makeImage(env, { code: String(b?.code ?? ''), style_id: Number(b?.style_id) || null, prompt: String(b?.prompt ?? '') }, user).catch((err) => { throw new BadRequest(err?.message ?? String(err)); });
+    return await imageAi.makeImage(await imageAi.withOpenAiKey(env), { code: String(b?.code ?? ''), style_id: Number(b?.style_id) || null, prompt: String(b?.prompt ?? '') }, user).catch((err) => { throw new BadRequest(err?.message ?? String(err)); });
   }
   if (path === '/api/studio/image-ai/settings' && method === 'POST') {
     if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');

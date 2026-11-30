@@ -107,6 +107,7 @@ export function SettingsPage({ costsLoaded, campaignNames, onSaved }: { costsLoa
       <ConversionHoursCard />
 
       <WebhookCard />
+      <OpenAiKeyCard />
       <MetaPurchasesCard />
 
       <CampaignCostSheet s={s} setS={setS} busy={busy} onSave={() => save(s)} campaignNames={campaignNames} onSynced={onSaved} />
@@ -375,6 +376,52 @@ function ConversionHoursCard() {
         <b>{st ? `มีข้อมูล ${st.stored} จาก ${st.of} วันล่าสุด` : '–'}</b>
         <button className="ghost" disabled={busy || (st !== null && st.stored >= st.of)} onClick={sync}>{busy ? 'กำลังดึง…' : 'ดึงย้อนหลังเพิ่มตอนนี้ (ทีละ 6 วัน)'}</button>
       </div>
+    </section>
+  );
+}
+
+/** The OpenAI key for the image room (worker/openaiImage.ts): pasted here, checked with OpenAI, never shown again. */
+function OpenAiKeyCard() {
+  const { toast } = useUi();
+  type St = { source: 'secret' | 'page' | null; last4: string | null; set_by: string | null; set_at: string | null };
+  const [st, setSt] = useState<St | null>(null);
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const send = async (method: 'GET' | 'POST' | 'DELETE', body?: unknown) => {
+    const res = await fetch('/api/openai-key', { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
+    const d: any = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.error ?? `HTTP ${res.status}`);
+    return d as St;
+  };
+  useEffect(() => { send('GET').then(setSt).catch(() => setSt(null)); }, []);
+  const save = async () => {
+    setBusy(true);
+    try { setSt(await send('POST', { key })); setKey(''); toast('บันทึกกุญแจแล้ว — OpenAI รับกุญแจนี้', 'ok'); } catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(false); }
+  };
+  const remove = async () => {
+    if (!confirm('ลบกุญแจ OpenAI ออกจากเว็บ? ระบบทำภาพเองจะหยุด')) return;
+    setBusy(true);
+    try { setSt(await send('DELETE')); toast('ลบกุญแจแล้ว', 'ok'); } catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(false); }
+  };
+  return (
+    <section className="card">
+      <h2>กุญแจ OpenAI (ให้เว็บทำภาพเอง)</h2>
+      <p className="muted small">
+        ใช้ทำภาพในห้องฝึก (ปุ่ม 🤖 และระบบทำเองชั่วโมงละ 1 ภาพ ไม่เกินวันละ 10) · สร้างกุญแจที่ platform.openai.com → API keys และตั้งเพดานเงินที่ Settings → Limits ก่อน
+        · วางแล้วเว็บถาม OpenAI ว่ากุญแจใช้ได้ก่อนบันทึก · บันทึกแล้วไม่แสดงกุญแจอีก (เห็นแค่ 4 ตัวท้าย) · เฉพาะเจ้าของ
+      </p>
+      {!st ? <div className="skeleton" style={{ height: 40 }} /> : (
+        <>
+          <p className="small"><b>{st.source === 'secret' ? `มีกุญแจแล้ว (ตั้งใน Worker) …${st.last4}` : st.source === 'page' ? `มีกุญแจแล้ว …${st.last4}` : 'ยังไม่มีกุญแจ — ทำภาพเองปิดอยู่'}</b>{st.set_by && <span className="muted"> · ใส่โดย {st.set_by} {st.set_at ? when(st.set_at) : ''}</span>}</p>
+          {st.source !== 'secret' && (
+            <div className="row gap wrap">
+              <input type="password" autoComplete="off" style={{ flex: 1, minWidth: 220 }} placeholder="วางกุญแจที่ขึ้นต้นด้วย sk-" value={key} onChange={(e) => setKey(e.target.value)} />
+              <button disabled={busy || !key.trim()} onClick={save}>{busy ? 'กำลังตรวจกับ OpenAI…' : st.source ? 'เปลี่ยนกุญแจ' : 'บันทึกกุญแจ'}</button>
+              {st.source === 'page' && <button className="ghost warn" disabled={busy} onClick={remove}>ลบกุญแจ</button>}
+            </div>
+          )}
+        </>
+      )}
     </section>
   );
 }

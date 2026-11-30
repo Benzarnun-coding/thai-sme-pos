@@ -263,6 +263,11 @@ Still by hand in phase 1: making the pictures, Max's ✅ per ad, closing the sal
     JPEG (the Worker can't resize; `output_compression 80`); then `checkImage`. From there the existing loop runs:
     image judge → autoSets (caption) → ad gate → Discord proposal → **Max's ✅ still opens the ad** (spend). A picture
     the check holds back still counts as that task tried. Audit `studio.image.ai.made` / `.error`.
+    **The key** (Benz 2026-11-30, so Max needn't use a terminal): Settings page card "กุญแจ OpenAI" (owners) pastes
+    it; `saveKey` asks OpenAI `GET /v1/models` first, then stores it in `app_secrets` (migration 0076, not `settings`,
+    which goes whole to the page). Only the source and last 4 characters ever come back (`/api/openai-key`). Every
+    use goes through `withOpenAiKey`: a Worker secret `OPENAI_API_KEY` wins over the pasted one. Readable by whoever
+    can read the D1 database; the spend limit on platform.openai.com is the backstop.
 
 Not done yet: the AI judge still decides room pairs (real ROAS reaches it through `provenPosts` and, from
 2026-11-26, the per-hook real results); promos
