@@ -71,6 +71,7 @@ import { adjustmentDays, seedFromSent } from './metaAdjust.ts';
 import { buildEnabled, checkBuilds, listRequests, modalValues, postPicker, registerCommand, requestInteraction, syncTitles } from './featureRequests.ts';
 import * as imageAi from './openaiImage.ts';
 import * as autopilot from './autopilot.ts';
+import { findIssues, gatherFacts, watchMessage } from './watchdog.ts';
 import { autoSendMode, dryList as autoSendDry, WAIT_MIN as AUTO_SEND_WAIT } from './autoSend.ts';
 import { pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
 import { BadRequest, validateWebCost, validateCampaignSetting, validateSection, validateSettings, validateStage } from './validate.ts';
@@ -192,6 +193,29 @@ async function claimAndLaunchGrok(env: Env, setId: number, who: string): Promise
   await audit(env.DB, who === autopilot.AUTO_WHO ? 'autopilot' : `discord:${who}`, r.ok ? 'grokad.launched' : 'grokad.failed', String(setId), { text: r.text });
   if (r.ok) await grokAds.stageGrok(env.DB).catch(() => []);
   return { claimed: true, r };
+}
+
+/** Watchdog (watchdog.ts): today's facts and what is wrong. `post` = tag Benz and Max when something is (or always, for a test). */
+async function watchdog(env: Env, opts: { post?: 'issues' | 'always' | 'never' } = {}): Promise<{ issues: string[]; posted: boolean; facts: unknown }> {
+  const facts = await gatherFacts(env.DB, {
+    p365Login: () => (env.P365_COOKIE ? sessionStatus(env as any) : Promise.resolve(null)),
+    openaiKey: !!(await imageAi.withOpenAiKey(env)).OPENAI_API_KEY, yesterday: bkkDate(1),
+  });
+  const issues = findIssues(facts);
+  const mode = opts.post ?? 'issues';
+  let posted = false;
+  if (mode !== 'never' && (issues.length || mode === 'always') && env.DISCORD_BOT_TOKEN && env.DISCORD_CHANNEL_ID) {
+    const ids = idList(env.DISCORD_APPROVER_IDS);
+    const mention = ids.map((id) => `<@${id}>`).join(' ');
+    const content = issues.length ? watchMessage(issues, mention) : '✅ **ยามเฝ้าระบบ (ทดสอบ):** ทุกส่วนทำงานปกติ — วันจริงที่ปกติ ยามจะไม่โพสต์อะไรค่ะ';
+    const res = await fetch(`https://discord.com/api/v10/channels/${env.DISCORD_CHANNEL_ID}/messages`, {
+      method: 'POST', headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content, allowed_mentions: { users: issues.length ? ids : [] } }),
+    });
+    posted = res.ok;
+  }
+  await audit(env.DB, 'watchdog', 'watchdog.run', 'system', { issues: issues.length, posted });
+  return { issues, posted, facts };
 }
 
 /** Autopilot: launch the oldest open "(Grok)" proposal (one per hourly run: ≈ 8 Meta calls) and say so in Discord. */
@@ -470,6 +494,7 @@ export default {
     } else if (event.cron === REMIND_CRON) {
       ctx.waitUntil(uploadReminder(env).catch((err) => console.error('reminder', err)));
       ctx.waitUntil(kbReminder(env).catch((err) => console.error('kb reminder', err)));
+      ctx.waitUntil(watchdog(env).catch((err) => console.error('watchdog', err)));
     } else if (event.cron === MORNING_CRON) {
       ctx.waitUntil((async () => {
         const now = new Date();
@@ -1173,6 +1198,12 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES ('auto_send', ?)").bind(on ? 'on' : 'dry').run();
     await audit(env.DB, user, 'auto_send.switch', 'meta_capi', { mode: on ? 'on' : 'dry' });
     return json({ mode: on ? 'on' : 'dry' });
+  }
+  // Watchdog: preview (nothing posted) / test post (owners).
+  if (path === '/api/watchdog' && method === 'GET') return json(await watchdog(env, { post: 'never' }));
+  if (path === '/api/watchdog/test' && method === 'POST') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    return json(await watchdog(env, { post: 'always' }));
   }
   // Autopilot switches (worker/autopilot.ts): who decides what Discord used to ask.
   if (path === '/api/autopilot' && method === 'GET') return json(await autopilot.loadAutopilot(env.DB));
@@ -2664,6 +2695,7 @@ async function copyWinner(env: Env, p: Proposal, who: string): Promise<void> {
   // A failed copy keeps a "try again" button (approvers only), e.g. after Meta refused it or the cap was full.
   const retry = [{ type: 1, components: [{ type: 2, style: 1, label: '🔁 ลองคัดลอกใหม่', custom_id: `dupretry:${p.id}` }] }];
   const done = async (status: string, content: string) => {
+    if (status === 'failed') await audit(env.DB, `discord:${who}`, 'campaign.copy.failed', p.entity_id, { name: p.entity_name, text: content.slice(0, 300) }).catch(() => null);
     await env.DB.prepare('UPDATE proposals SET status = ? WHERE id = ?').bind(status, p.id).run();
     if (p.message_id) await editMessage(env, p.message_id, content, status === 'failed' ? retry : []);
   };
