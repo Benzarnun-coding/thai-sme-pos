@@ -53,3 +53,8 @@ test('Max\'s 3-colour reply: answered in the thread, remembered, and given to th
   assert.match(await teamInstructions(d1, 'image'), /ภาพโชว์ 3 สีของรุ่น ดำ กรม เทา \(maxpollawat 11-30\)/);
   assert.equal(await teamInstructions(d1, 'caption'), '');
 });
+
+test('a picture or caption request never tags anyone, even if the AI says a person should look', () => {
+  assert.equal(parseNote('{"kind":"image","instruction":"3 สี","reply":"รับทราบค่ะ","needs_person":true}').needs_person, false);
+  assert.equal(parseNote('{"kind":"ads","instruction":"","reply":"รับทราบค่ะ","needs_person":true}').needs_person, true);
+});

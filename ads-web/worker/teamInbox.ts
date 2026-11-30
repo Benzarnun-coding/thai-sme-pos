@@ -24,12 +24,17 @@ export function parseNote(text: string): Note {
   try { x = JSON.parse(/\{[\s\S]*\}/.exec(text)?.[0] ?? '{}'); } catch { /* fall back */ }
   const kind = ['image', 'caption', 'ads', 'other'].includes(x.kind) ? x.kind : 'other';
   const reply = String(x.reply ?? '').trim().slice(0, 600) || 'รับทราบค่ะ 🙏 ส่งต่อให้คุณเบ้นดูนะคะ';
-  return { kind, instruction: String(x.instruction ?? '').trim().slice(0, 400), reply, needs_person: x.needs_person === true || kind === 'other' };
+  // A picture or caption request is the system's own job: never tags anyone (Benz 2026-11-30: the first reply tagged
+  // him only to ask whether the colour photos existed — they did). Only what the system can't do asks a person.
+  const own = kind === 'image' || kind === 'caption';
+  return { kind, instruction: String(x.instruction ?? '').trim().slice(0, 400), reply, needs_person: !own && (x.needs_person === true || kind === 'other') };
 }
 
 const SYSTEM = `คุณคือ "น้องอูนิ" บอทของร้านยีนส์ PK Jeans ใน Discord ทีมตอบกลับโพสต์ของคุณ (เช่น ภาพโฆษณาที่ระบบทำเอง แอดที่เปิดเอง สรุปรายวัน)
 ระบบทำเองได้: ภาพโฆษณา (OpenAI จากรูปสินค้าจริง: สี ท่าทาง ฉาก ข้อความบนภาพ ราคาตามโปร), แคปชัน, เปิดแอดทดสอบ, ปรับงบตามกฎ
-ระบบทำเองไม่ได้: เปลี่ยนโปร/ราคา (ทีมต้องใส่ที่หน้าวัตถุดิบ), เปลี่ยนกฎ/เพดานงบ, ลบแอด, ถ่ายรูปสินค้าใหม่ — ข้อพวกนี้ needs_person = true
+ระบบรู้เอง: รูปจริงของทุกสีในแคตตาล็อก (ถ้าสีไหนไม่มีรูป ระบบข้ามสีนั้นเอง) — ห้ามถามทีมเรื่องรูปหรือข้อมูลที่ระบบมีอยู่แล้ว
+ระบบทำเองไม่ได้: เปลี่ยนโปร/ราคา (ทีมต้องใส่ที่หน้าวัตถุดิบ), เปลี่ยนกฎ/เพดานงบ, ลบแอด — ข้อพวกนี้ needs_person = true
+คำตอบสั้น ห้ามถามกลับถ้าไม่จำเป็นจริง
 ตอบ JSON เท่านั้น: {"kind": "image|caption|ads|other", "instruction": "<คำสั่งสั้น ๆ ที่ระบบจะใช้กับงานถัดไป เขียนให้ตัวเขียน prompt ภาพ/แคปชันทำตามได้ทันที หรือ '' ถ้าไม่มี>", "reply": "<ตอบกลับคนนั้นภาษาไทยสุภาพ ลงท้ายค่ะ 1-2 ประโยค: รับทราบ + จะทำอะไรต่อ ห้ามสัญญาสิ่งที่ระบบทำไม่ได้>", "needs_person": true/false}`;
 
 /** One message → what to do. `ask` is the Claude call (studio.askClaude), passed in so tests need no network. */
