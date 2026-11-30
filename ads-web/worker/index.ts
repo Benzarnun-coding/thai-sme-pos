@@ -241,10 +241,43 @@ async function autoGrok(env: Env): Promise<void> {
   const out = await claimAndLaunchGrok(env, next.set_id, autopilot.AUTO_WHO);
   if (!out.claimed) return;
   const g = await env.DB.prepare(`SELECT code, message_id FROM grok_ads WHERE set_id = ?1`).bind(next.set_id).first<{ code: string; message_id: string | null }>();
-  if (env.DISCORD_BOT_TOKEN) await postBot({ ...env, DISCORD_CHAT_CHANNEL_ID: env.DISCORD_STUDIO_CHANNEL_ID || env.DISCORD_CHAT_CHANNEL_ID },
-    { content: `🤖 **อนุมัติเอง (ออโต้)** แอดทดสอบ (Grok) ${g?.code ?? ''} ชุด#${next.set_id}: ${out.r.ok ? '✅ ลงแล้ว' : '❌ ลงไม่สำเร็จ'} · ${out.r.text}`.slice(0, 1900),
-      components: out.r.ok ? [] : grokRetryButtons(next.set_id) }).catch(() => null);
-  if (g?.message_id && out.r.ok) await editStudioMessage(env, g.message_id, `🤖 ชุด#${next.set_id} ${g.code}: ออโต้อนุมัติและลงแล้ว — ${out.r.text}`.slice(0, 1900), []).catch(() => null);
+  if (!out.r.ok) {
+    // A failure stays in #studio-training with a retry button (and goes into the watchdog's list).
+    if (env.DISCORD_BOT_TOKEN) await postBot({ ...env, DISCORD_CHAT_CHANNEL_ID: env.DISCORD_STUDIO_CHANNEL_ID || env.DISCORD_CHAT_CHANNEL_ID },
+      { content: `🤖 ออโต้ลงแอดทดสอบ (Grok) ${g?.code ?? ''} ชุด#${next.set_id} ไม่สำเร็จ · ${out.r.text}`.slice(0, 1900), components: grokRetryButtons(next.set_id) }).catch(() => null);
+    return;
+  }
+  // The proposal keeps its picture and caption; only its buttons go (nobody needs to press).
+  if (g?.message_id && env.DISCORD_BOT_TOKEN && env.DISCORD_STUDIO_CHANNEL_ID) {
+    await fetch(`https://discord.com/api/v10/channels/${env.DISCORD_STUDIO_CHANNEL_ID}/messages/${g.message_id}`, {
+      method: 'PATCH', headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ components: [] }),
+    }).catch(() => null);
+  }
+  await announceNewPost(env, next.set_id, out.r.text).catch((err) => console.error('announce post', err));
+}
+
+/**
+ * Benz 2026-11-30 ("มันจะบอกเลยไหม เปิดโพสต์ใหม่อะไรเองบ้าง"): every post the system opens by itself is posted in the
+ * ads channel at once — the picture, the caption and the campaign — tagging the deciders, next to the 20:00 digest.
+ */
+async function announceNewPost(env: Env, setId: number, launchText: string): Promise<boolean> {
+  if (!env.DISCORD_BOT_TOKEN || !env.DISCORD_CHANNEL_ID) return false;
+  const s = await env.DB.prepare(`SELECT s.code, s.caption_text, c.full, c.mime FROM creative_sets s JOIN creative_candidates c ON c.id = s.image_id WHERE s.id = ?1`)
+    .bind(setId).first<{ code: string; caption_text: string | null; full: ArrayBuffer | number[] | null; mime: string | null }>();
+  if (!s) return false;
+  const ids = idList(env.DISCORD_DECIDER_IDS);
+  const caption = String(s.caption_text ?? '').trim();
+  const content = [
+    `🆕 **ระบบเปิดโพสต์ใหม่เอง** — ${s.code} ชุด#${setId} (Grok) ${ids.map((id) => `<@${id}>`).join(' ')}`.trim(),
+    launchText,
+    '**แคปชัน:**',
+    caption.length > 900 ? `${caption.slice(0, 900)}…` : caption,
+  ].join('\n').slice(0, 1990);
+  const form = new FormData();
+  form.set('payload_json', JSON.stringify({ content, allowed_mentions: { users: ids } }));
+  if (s.full) form.set('files[0]', new Blob([s.full instanceof ArrayBuffer ? s.full : Uint8Array.from(s.full)], { type: s.mime || 'image/jpeg' }), `set-${setId}.jpg`);
+  const res = await fetch(`https://discord.com/api/v10/channels/${env.DISCORD_CHANNEL_ID}/messages`, { method: 'POST', headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}` }, body: form });
+  return res.ok;
 }
 
 /** Autopilot: copy the oldest open winner question (one per tick: up to ~40 Meta calls). */
@@ -1239,6 +1272,14 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES ('auto_send', ?)").bind(on ? 'on' : 'dry').run();
     await audit(env.DB, user, 'auto_send.switch', 'meta_capi', { mode: on ? 'on' : 'dry' });
     return json({ mode: on ? 'on' : 'dry' });
+  }
+  // Announce a post the system opened (owners), e.g. one launched before the announcement existed.
+  if ((m = /^\/api\/studio\/announce\/(\d+)$/.exec(path)) && method === 'POST') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    const r = await env.DB.prepare(`SELECT detail FROM audit WHERE action = 'grokad.launched' AND target = ? ORDER BY at DESC LIMIT 1`).bind(m[1]).first<{ detail: string }>();
+    let text = '';
+    try { text = String(JSON.parse(r?.detail ?? '{}').text ?? ''); } catch { /* none */ }
+    return json({ posted: await announceNewPost(env, Number(m[1]), text) });
   }
   // Daily ads digest: preview (nothing posted) / post now (owners).
   if (path === '/api/ads-digest' && method === 'GET') { const d = await gatherDigest(env.DB); return json({ data: d, text: digestText(d) }); }
