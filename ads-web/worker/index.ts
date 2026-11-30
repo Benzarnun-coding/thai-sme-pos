@@ -69,7 +69,7 @@ import { autoFillNote, autoFillOn, cronSweep, customerFor, loadMisses, setAutoFi
 import { loadCapi, recentPurchases, saveCapi, sendOne, syncPurchases } from './metaPurchases.ts';
 import { captureSource, planNotePurchases } from './notePurchases.ts';
 import { dayOrders, reconcile } from './orderDay.ts';
-import { adjustmentDays, seedFromSent } from './metaAdjust.ts';
+import { adjustCampaignMetrics, adjustmentDays, loadAdjustments, seedFromSent, subtractAdjustments } from './metaAdjust.ts';
 import { buildEnabled, checkBuilds, listRequests, modalValues, postPicker, registerCommand, requestInteraction, syncTitles } from './featureRequests.ts';
 import * as imageAi from './openaiImage.ts';
 import * as autopilot from './autopilot.ts';
@@ -1946,14 +1946,17 @@ async function overview(env: Env, window: Window, fresh: boolean) {
   const windows = [...new Set<Window>([window, ECONOMICS_WINDOW])];
   // Meta insights, stored hourly purchases and the real Page365 orders don't depend on each other: fetch together.
   const actualDates = window === 'today' ? [] : windowDates(window);
-  const [ccRaw, entities, tx, uploads, actualOrders] = await Promise.all([
+  const [ccRaw, entities, tx, uploads, actualOrders, adj] = await Promise.all([
     loadCampaignCosts(env.DB).then((r) => r.costs),
     withMetrics(data, [...windows.map((w) => ['campaign', w] as const), ['adset', window] as const]),
     // Order-by-order costing from stored hourly purchases (today's come live).
     txContext(env, data, window),
     loadUploads(env.DB, actualDates),
     loadOrders(env.DB, actualDates),
+    loadAdjustments(env.DB, windowDates(window)),
   ]);
+  // Known-wrong purchases (meta_adjustments) come off the viewed window's Meta figures before anything is shown.
+  const adjusted = adjustCampaignMetrics(entities, window, windowDates(window), adj);
   const campaignCosts = new CampaignCostIndex(ccRaw);
   const tiersOf = makeTierResolver({ entities, sections, campaignSettings, costs, cod: codOf(settings), campaignCosts: ccRaw });
   const snapshot = meta instanceof MockMeta ? await meta.snapshotInfo() : null;
@@ -2074,6 +2077,8 @@ async function overview(env: Env, window: Window, fresh: boolean) {
     snapshot,
     meta_fetched_at: data.fetchedAt(),
     meta_warning: data.warning(),
+    /** Taken off Meta's figures for this window (meta_adjustments): known-wrong purchases */
+    adjusted,
     settings: { dry_run: settings.dry_run, kill_switch: settings.kill_switch, guardrails: settings.guardrails, cod_share_pct: settings.cod_share_pct, cod_fee: settings.cod_fee, cod: codOf(settings) },
     costs_loaded: costs.length,
     last_run: runs[0] ? { run_at: runs[0].run_at, summary: runs[0].summary, dry_run: runs[0].dry_run } : null,
@@ -2340,7 +2345,9 @@ async function txContext(env: Env, data: MetaData, window: Window) {
     const live = await data.hourly(today).catch(() => null);
     if (live) {
       days += 1;
-      for (const r of live) byCampaign.set(r.campaign_id, [...(byCampaign.get(r.campaign_id) ?? []), { date: today, hour: r.hour, purchases: r.purchases, purchase_value: r.purchase_value }]);
+      // Today's live hours less the known-wrong purchases, like the stored days.
+      const fixed = subtractAdjustments(live.map((r) => ({ ...r, date: today })), await loadAdjustments(env.DB, [today]), 'purchase_value');
+      for (const r of fixed) byCampaign.set(r.campaign_id, [...(byCampaign.get(r.campaign_id) ?? []), { date: today, hour: r.hour, purchases: r.purchases, purchase_value: r.purchase_value }]);
     }
   }
   return { hours: byCampaign, days, windowDays: dates.length };

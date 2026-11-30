@@ -133,6 +133,7 @@ export interface Overview {
   meta_fetched_at: string;
   /** Meta refused (e.g. rate limit) and older data is shown */
   meta_warning: string | null;
+  adjusted?: { purchases: number; value: number };
   settings: { dry_run: boolean; kill_switch: boolean; guardrails: Guardrails; cod_share_pct: number; cod_fee: number; cod: Cod };
   costs_loaded: number;
   last_run: { run_at: string; summary: string; dry_run: boolean } | null;

@@ -61,3 +61,31 @@ export async function adjustmentDays(db: D1Database): Promise<{ date: string; re
       SUM(CASE WHEN campaign_id = '' THEN purchases ELSE 0 END) unknown FROM meta_adjustments GROUP BY date, reason ORDER BY date DESC`).all<any>().catch(() => ({ results: [] }));
   return results;
 }
+
+interface AdjustableMetrics { spend: number; purchases: number; purchase_value: number; roas: number; cpa: number }
+
+/**
+ * Pure: takes the corrections for `dates` off each campaign's Meta figures for one window, so a page showing
+ * Meta's tagged sales doesn't show a known-wrong amount (30 Nov: one sale tagged 90,348 too high). Corrections
+ * without a campaign are left out — there is no campaign to take them from. Metrics objects are replaced, not
+ * changed (they may be shared with the Meta cache). Returns what was taken off.
+ */
+export function adjustCampaignMetrics<W extends string, M extends AdjustableMetrics>(
+  entities: { id: string; level: string; metrics: Partial<Record<W, M | undefined>> }[], window: W, dates: string[], adj: Adjustment[],
+): { purchases: number; value: number } {
+  const by = new Map<string, { purchases: number; value: number }>();
+  for (const a of adj) {
+    if (!a.campaign_id || !dates.includes(a.date)) continue;
+    const cur = by.get(a.campaign_id) ?? { purchases: 0, value: 0 };
+    by.set(a.campaign_id, { purchases: cur.purchases + a.purchases, value: cur.value + a.value });
+  }
+  const taken = { purchases: 0, value: 0 };
+  for (const e of entities) {
+    const a = e.level === 'campaign' ? by.get(e.id) : undefined, m = e.metrics[window];
+    if (!a || !m) continue;
+    const purchases = Math.max(0, m.purchases - a.purchases), value = Math.max(0, m.purchase_value - a.value);
+    taken.purchases += m.purchases - purchases; taken.value += m.purchase_value - value;
+    e.metrics[window] = { ...m, purchases, purchase_value: value, roas: m.spend > 0 ? value / m.spend : 0, cpa: purchases > 0 ? m.spend / purchases : Infinity } as M;
+  }
+  return taken;
+}

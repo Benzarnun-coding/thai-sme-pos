@@ -66,10 +66,13 @@ export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRu
           // Real Page365 numbers when uploaded; Meta's tagged figures alongside so the two can be compared.
           const a = data.actual;
           const tag = a ? (a.covered === a.dates ? ' · ของจริง' : ` · ของจริง ${a.covered}/${a.dates} วัน`) : '';
+          // Says so when known-wrong Meta purchases (Settings → meta_adjustments) were taken off the Meta figures.
+          const cut = data.adjusted && (data.adjusted.value > 0 || data.adjusted.purchases > 0)
+            ? ` · หักยอดที่ Meta นับผิดแล้ว ${baht(data.adjusted.value)}${data.adjusted.purchases ? ` (${num(data.adjusted.purchases)} ออเดอร์)` : ''}` : '';
           return (
             <>
               <Kpi label={`ยอดขาย${tag}`} value={baht(a ? a.revenue : all.value)}
-                sub={a ? `เฉลี่ย ${baht(a.orders ? a.revenue / a.orders : 0)}/ออเดอร์ · Meta นับ ${baht(all.value)}` : all.purchases ? `เฉลี่ย ${baht(all.value / all.purchases)}/ออเดอร์ · ตามที่ติ๊กใน Meta` : undefined} />
+                sub={a ? `เฉลี่ย ${baht(a.orders ? a.revenue / a.orders : 0)}/ออเดอร์ · Meta นับ ${baht(all.value)}${cut}` : all.purchases ? `เฉลี่ย ${baht(all.value / all.purchases)}/ออเดอร์ · ตามที่ติ๊กใน Meta${cut}` : undefined} />
               <Kpi label="ใช้จ่าย" value={baht(all.spend)} sub={`${spending} แคมเปญที่ใช้เงิน`} />
               <Kpi label={`ออเดอร์${tag}`} value={num(a ? a.orders : all.purchases)}
                 sub={a
