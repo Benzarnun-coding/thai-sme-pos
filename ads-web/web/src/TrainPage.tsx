@@ -153,6 +153,28 @@ export function TrainApp() {
     } catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(false); }
   };
   const [link, setLink] = useState('');
+  // The site makes the picture itself (OpenAI, worker/openaiImage.ts): off until OPENAI_API_KEY is set, capped per day.
+  const [ai, setAi] = useState<{ ready: boolean; model: string; used_today: number; max_per_day: number; quality: string } | null>(null);
+  const loadAi = () => call<{ ready: boolean; model: string; used_today: number; max_per_day: number; quality: string }>('GET', '/api/studio/image-ai').then(setAi).catch(() => null);
+  useEffect(() => { loadAi(); }, []);
+  const makeWithAi = async () => {
+    if (!code || !prompt.trim()) return toast('เลือกสินค้าและขอ prompt ก่อน', 'bad');
+    setBusy(true);
+    try {
+      const res = await fetch('/api/studio/image-ai', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, style_id: styleId || null, prompt }) });
+      const d: any = await res.json().catch(() => ({}));
+      const b64 = d?.data?.[0]?.b64_json;
+      if (!res.ok || !b64) throw new Error(typeof d?.error === 'string' ? d.error : d?.error?.message ? `OpenAI: ${d.error.message}` : `HTTP ${res.status}`);
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const u = d.usage?.input_tokens_details;
+      const usd = u || d.usage?.output_tokens ? ((u?.text_tokens ?? 0) * 5 + (u?.image_tokens ?? 0) * 8 + (d.usage?.output_tokens ?? 0) * 30) / 1e6 : null;
+      setBusy(false);
+      await uploadImages([new File([bytes], 'openai.jpg', { type: 'image/jpeg' })]);
+      if (usd !== null) toast(`AI ทำภาพเสร็จ · ค่าใช้จ่ายประมาณ $${usd.toFixed(3)}`, 'info');
+    } catch (e: any) { toast(e.message, 'bad'); setBusy(false); } finally { loadAi(); }
+  };
   // Which task of "งานวันนี้ของ Grok" the picture tests (?task=offer3 in the address presets it).
   const [task, setTask] = useState(() => new URLSearchParams(location.search).get('task') ?? '');
   const [taskOptions, setTaskOptions] = useState<{ key: string; label: string }[]>([]);
@@ -234,6 +256,12 @@ export function TrainApp() {
                 {m?.styles.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>
               <button className="ghost" disabled={!code || !styleId} onClick={getPrompt}>ขอ prompt สำหรับ ChatGPT</button>
+              {ai?.ready ? (
+                <>
+                  <button disabled={busy || !code || !prompt.trim() || ai.used_today >= ai.max_per_day} onClick={makeWithAi}>{busy ? 'กำลังทำ…' : '🤖 ให้ AI ทำภาพเลย (OpenAI)'}</button>
+                  <span className="small muted">วันนี้ใช้ {ai.used_today}/{ai.max_per_day} ภาพ · {ai.model} {ai.quality} · ใช้ prompt ด้านล่าง + รูปสินค้าจริง{styleId ? ' + รูปสไตล์ 2 รูป' : ''} · ภาพเข้าห้องเหมือนอัปโหลดเอง</span>
+                </>
+              ) : ai && <span className="small muted">AI ทำภาพเอง: ปิดอยู่ (ยังไม่ได้ตั้ง OPENAI_API_KEY)</span>}
             </div>
             <div className="row wrap">
               <select value={task} onChange={(e) => setTask(e.target.value)} title="ภาพนี้ทำตามงานข้อไหนในการ์ดงานวันนี้ของ Grok">

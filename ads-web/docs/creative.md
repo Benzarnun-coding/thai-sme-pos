@@ -245,6 +245,17 @@ Still by hand in phase 1: making the pictures, Max's ✅ per ad, closing the sal
     (empty until a test has ended), and the card "แอดทดสอบจริงสอนอะไร" in "งานวันนี้ของ Grok". First data
     (2026-11-26, 14 tests): caption "price" 6 won / 3 lost, "promo_math" 1/2; pictures: offer3 1/0, offer1 / single /
     back / front 0/1 each. One test each is little: nothing is dropped until a second loss.
+13. **The site makes the picture** (Benz 2026-11-30, full loop item 2, OpenAI only after a price check of xAI /
+    OpenAI / Google; `worker/openaiImage.ts`): on `/studio/train` (images), after "ขอ prompt", the button
+    "🤖 ให้ AI ทำภาพเลย (OpenAI)" sends the prompt + the product's catalog photo + up to 2 pictures of the chosen
+    style to `POST /v1/images/edits` (model `OPENAI_IMAGE_MODEL`, default `gpt-image-2`; 1024×1024 JPEG; quality
+    from settings). The answer is streamed through untouched (no base64 parsing in the Worker: free-plan CPU), and
+    the browser uploads the picture through the usual `/api/studio/image` (thumb, AI check, task key), so the room
+    treats it like a ChatGPT picture. **Off** until the secret `OPENAI_API_KEY` is set; Benz makes the key and sets
+    the spend limit on platform.openai.com. Cap: settings `studio_image_ai` {max_per_day 10, quality medium}
+    (`POST /api/studio/image-ai/settings`, owners), counted from audit rows `studio.image.ai` since midnight Bangkok,
+    counted before the call. The page shows the cost of each picture from OpenAI's `usage` at list price
+    ($5 text in / $8 image in / $30 image out per 1M tokens, read 2026-11-30). Grok's own loop doesn't call it yet.
 
 Not done yet: the AI judge still decides room pairs (real ROAS reaches it through `provenPosts` and, from
 2026-11-26, the per-hook real results); promos

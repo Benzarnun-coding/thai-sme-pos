@@ -69,6 +69,7 @@ import { captureSource, planNotePurchases } from './notePurchases.ts';
 import { dayOrders, reconcile } from './orderDay.ts';
 import { adjustmentDays, seedFromSent } from './metaAdjust.ts';
 import { buildEnabled, checkBuilds, listRequests, modalValues, postPicker, registerCommand, requestInteraction, syncTitles } from './featureRequests.ts';
+import * as imageAi from './openaiImage.ts';
 import { pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
 import { BadRequest, validateWebCost, validateCampaignSetting, validateSection, validateSettings, validateStage } from './validate.ts';
 
@@ -95,6 +96,9 @@ export interface Env {
   DISCORD_REPORT_WEBHOOK_URL?: string;
   /** AI read of the chats (chatInsights.ts); company Anthropic account */
   ANTHROPIC_API_KEY?: string;
+  /** OpenAI image API for the image room (worker/openaiImage.ts); unset = off */
+  OPENAI_API_KEY?: string;
+  OPENAI_IMAGE_MODEL?: string;
   /** Messenger echo app ids: admins (Meta inbox, Page365) vs Meta's Business AI — labels in the chat reads */
   CHAT_HUMAN_APP_IDS?: string;
   CHAT_BOT_APP_IDS?: string;
@@ -1094,6 +1098,19 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     return json(r);
   }
   if (path === '/api/studio/image-prompt' && method === 'GET') return json(await studio.learnedImagePrompt(env, url.searchParams.get('code') ?? '', Number(url.searchParams.get('style_id'))));
+  // The site makes the picture itself (OpenAI); off without OPENAI_API_KEY, capped per day.
+  if (path === '/api/studio/image-ai' && method === 'GET') return json(await imageAi.imageAiStatus(env));
+  if (path === '/api/studio/image-ai' && method === 'POST') {
+    const b = await body();
+    return await imageAi.makeImage(env, { code: String(b?.code ?? ''), style_id: Number(b?.style_id) || null, prompt: String(b?.prompt ?? '') }, user).catch((err) => { throw new BadRequest(err?.message ?? String(err)); });
+  }
+  if (path === '/api/studio/image-ai/settings' && method === 'POST') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    const next = imageAi.cleanSettings({ ...(await imageAi.loadImageAi(env.DB)), ...(await body()) });
+    await env.DB.prepare(`INSERT INTO settings (key, value) VALUES ('studio_image_ai', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(JSON.stringify(next)).run();
+    await audit(env.DB, user, 'studio.image.ai.settings', 'settings', next);
+    return json(next);
+  }
   if (path === '/api/studio/image' && method === 'POST') {
     const id = await studio.addImageCandidate(env.DB, await req.formData().catch(() => { throw new BadRequest('อ่านไฟล์ไม่ได้'); }), user);
     await audit(env.DB, user, 'studio.image', String(id), {});
