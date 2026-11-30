@@ -51,3 +51,17 @@ test('a (Grok) test campaign: ours ends with "(Grok)", hand-made ones start with
   assert.equal(isGrokCampaign('REV 801 - กระบอกยืด 3 ตัว 799'), false);
   assert.equal(isGrokCampaign('แอดผี Grokking 3ตัว'), false);
 });
+
+import { testCampaignName } from './grokAds.ts';
+import { tiersFromName } from './model.ts';
+
+test('a test campaign is named with the product promo of today, not the template campaign\'s price (2026-11-30: 549 test ran as "3ตัว499")', () => {
+  const n = testCampaignName('ni9 ผ้าสี 3ตัว499 ฿400', '3ตัว 549 (1ตัว 189)', 33);
+  assert.equal(n, 'ni9 ผ้าสี 1ตัว189 (3ตัว549) ชุด#33 (Grok)');
+  assert.deepEqual(tiersFromName(n), [{ units: 1, price: 189 }, { units: 3, price: 549 }], 'costing reads the test price from the name');
+  assert.equal(isGrokCampaign(n), true);
+  assert.equal(testCampaignName('โพสผี : 501/1 3ตัว599 #1 ฿100', '3 ตัว 649 (1ตัว 199)', 35), 'โพสผี : 501/1 #1 1ตัว199 (3ตัว649) ชุด#35 (Grok)');
+  assert.equal(testCampaignName('801/1 3ตัว599 (1ตัว249)', '3 ตัว 599', 7), '801/1 3ตัว599 ชุด#7 (Grok)', 'empty brackets and the old single price go');
+  assert.equal(testCampaignName('แอดผี : E200 1ตัว199 - 1200', 'ตัวละ 199', 5), 'แอดผี : E200 1ตัว199 - 1200 ชุด#5 (Grok)', 'a promo without "N ตัว P" keeps the old name');
+  assert.equal(testCampaignName('REV 801 - กระบอกยืด 3 ตัว 799 - V1 ฿200', '', 4), 'REV 801 - กระบอกยืด 3 ตัว 799 - V1 ฿200 ชุด#4 (Grok)', 'no promo: unchanged');
+});

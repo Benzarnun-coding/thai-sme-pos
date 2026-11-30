@@ -17,6 +17,7 @@ import { GARMENT, REASONS, adRules, garmentKind, askClaude, createSet, currentPl
 import { AI_JUDGE } from './playbookTrial.ts';
 import { applyMoves } from './db.ts';
 import { reviewAd, type ReviewMode, type Verdict } from './grokLoop.ts';
+import { tiersFromName } from './model.ts';
 
 export const MAX_ACTIVE = 15;
 
@@ -320,6 +321,27 @@ export async function proposeStep(env: ProposeEnv, cfg: StudioAds, limit = 2): P
   return n;
 }
 
+/**
+ * The test campaign's name. The copy takes the template campaign's name, which carries that campaign's promo
+ * ("ni9 ผ้าสี 3ตัว499 ฿400"), but the test ad sells the product's promo of today (`product_notes.promo`): on 2026-11-30
+ * the 3-for-549 price test ran as "… 3ตัว499 … (Grok)", and costing reads promos from the name (tiersFromName). So the
+ * template's prices and budget tag are taken out and the product's promo is written in. No promo with a price →
+ * the old name (template + suffix).
+ */
+export function testCampaignName(templateName: string, promo: string, setId: number): string {
+  const suffix = ` ชุด#${setId} (Grok)`;
+  const tiers = tiersFromName(promo);
+  if (!tiers.length) return `${templateName}${suffix}`;
+  const base = templateName
+    .replace(/\d{1,2}\s*ตัว\s*\d{2,5}/g, ' ')            // the template's own promo prices
+    .replace(/฿\s*\d+|\d+\s*฿(?!\s*\d)/g, ' ')                    // its budget tag (฿400, 50฿): the test has its own budget
+    .replace(/\(\s*\)/g, ' ')                             // "(1ตัว249)" left as "()"
+    .replace(/\s+/g, ' ').replace(/[\s\-:\/·,]+$/, '').trim();
+  const [first, ...rest] = tiers;
+  const text = rest.length ? `${first.units}ตัว${first.price} (${rest.map((t) => `${t.units}ตัว${t.price}`).join(' ')})` : `${first.units}ตัว${first.price}`;
+  return `${base} ${text}${suffix}`.trim();
+}
+
 export interface LaunchResult { ok: boolean; text: string }
 
 /**
@@ -346,6 +368,9 @@ export async function launchSet(env: StudioEnv, meta: GrokMeta, cfg: StudioAds, 
   // A campaign an earlier failed press already made (kept on the row below): finish that one.
   const left = (await env.DB.prepare(`SELECT campaign_id FROM grok_ads WHERE set_id = ?1 AND status != 'running'`).bind(setId).first<{ campaign_id: string | null }>())?.campaign_id ?? null;
   let campaign: string | null = null, made: string | null = null; // made: an ad set exists in it, so it is not reused
+  const promo = (await env.DB.prepare('SELECT promo FROM product_notes WHERE code = ?1').bind(s.code).first<{ promo: string }>().catch(() => null))?.promo ?? '';
+  const campaignName = testCampaignName(t.campaign_name, promo, s.id);
+  let renamed = false;
   try {
     const tpl = await meta.adTemplate(t.ad_id); // the product's ad set (audience, optimisation) comes from here
     // The creative template: this ad if it has a spec, else the next running ad that has one.
@@ -358,6 +383,8 @@ export async function launchSet(env: StudioEnv, meta: GrokMeta, cfg: StudioAds, 
     const hash = await meta.uploadImage(toBase64(img.full));
     if (left && (!meta.campaignAlive || await meta.campaignAlive(left))) campaign = left;
     else campaign = await meta.copyCampaignOnly(tpl.campaign_id, ` ชุด#${s.id} (Grok)`); // one campaign per post, still ending "(Grok)"
+    // Its name says what this ad sells (testCampaignName); a failed rename never stops the launch.
+    if (campaignName !== `${t.campaign_name} ชุด#${s.id} (Grok)`) await meta.rename(campaign, campaignName).then(() => { renamed = true; }).catch(() => null);
     // CBO: the campaign carries the 100; ABO: the new ad set does.
     const cbo = await meta.campaignHasBudget(campaign);
     if (cbo) await meta.setDailyBudget(campaign, cfg.budget);
@@ -370,7 +397,7 @@ export async function launchSet(env: StudioEnv, meta: GrokMeta, cfg: StudioAds, 
     const now = new Date(), ends = new Date(now.getTime() + cfg.days * 86_400_000).toISOString();
     await env.DB.prepare(`UPDATE grok_ads SET status = 'running', template_ad_id = ?2, campaign_id = ?3, adset_id = ?4, ad_id = ?5, budget = ?6, launched_at = ?7, ends_at = ?8, error = NULL WHERE set_id = ?1`)
       .bind(setId, t.ad_id, campaign, adset, ad, cfg.budget, now.toISOString(), ends).run();
-    return { ok: true, text: `เปิดแล้ว: แคม "${t.campaign_name} ชุด#${s.id} (Grok)" · แอด "${name}" · เริ่ม ${cfg.budget} บาท/วัน · เข้ากลุ่ม "ทดลอง" แล้ว กฎปรับงบเอง · สรุปผล ${ends.slice(0, 10)}` };
+    return { ok: true, text: `เปิดแล้ว: แคม "${renamed ? campaignName : `${t.campaign_name} ชุด#${s.id} (Grok)`}" · แอด "${name}" · เริ่ม ${cfg.budget} บาท/วัน · เข้ากลุ่ม "ทดลอง" แล้ว กฎปรับงบเอง · สรุปผล ${ends.slice(0, 10)}` };
   } catch (err: any) {
     if (campaign) {
       await meta.setStatus(campaign, 'PAUSED').catch(() => null);

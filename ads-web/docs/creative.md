@@ -272,6 +272,13 @@ Still by hand in phase 1: making the pictures, Max's ✅ per ad, closing the sal
     `AD_RULES` only knew jeans. `garmentKind` (name/code: กางเกง/ยีนส์ → bottom, else เสื้อ/shirt/TS- → top, else
     bottom) picks `adRules(kind)` in `imagePrompt`, `learnedImagePrompt` and the ad gate; tops: a person wearing it,
     different people if several, no jeans words or waist sizes, sizes only as the shop gives them.
+14. **The test campaign is named with the test price** (Benz 2026-11-30; `testCampaignName` in `worker/grokAds.ts`): the
+    copy used to keep the template campaign's name, so the 3-for-549 price test of Ni9-1 ran as "ni9 ผ้าสี 3ตัว499 ฿400
+    ชุด#33 (Grok)" and costing (`tiersFromName`) read 499 from it. `launchSet` now renames the new campaign: the
+    template's "N ตัว P" prices and budget tag (฿400) are taken out and the product's promo of today
+    (`product_notes.promo`) is written in, e.g. "ni9 ผ้าสี 1ตัว189 (3ตัว549) ชุด#33 (Grok)". A promo without an
+    "N ตัว P" price keeps the old name; a failed rename never stops the launch. To test a price: change the
+    product's promo on `/studio`; pictures, captions, the bot answer and now the campaign name follow it.
 
 Not done yet: the AI judge still decides room pairs (real ROAS reaches it through `provenPosts` and, from
 2026-11-26, the per-hook real results); promos
