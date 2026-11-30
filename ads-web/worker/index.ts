@@ -246,6 +246,15 @@ async function loadBrief(env: Env) {
 /** Every hour (STUDIO_CRON): judge new images, make post sets, propose them in #studio-training, stop "(Grok)" ads past 14 days. */
 async function studioCron(env: Env, limit = 2): Promise<void> {
   const cfg = await grokAds.loadStudioAds(env.DB);
+  // The site makes one picture itself for the first task of "งานวันนี้ของ Grok" (OpenAI; off without OPENAI_API_KEY).
+  if (env.OPENAI_API_KEY) {
+    const made = await loadBrief(env).then((b) => imageAi.autoImage(env, b.tasks, {
+      prompt: (code, styleId) => studio.learnedImagePrompt(env, code, styleId).then((r) => r.prompt),
+      productName: (code) => studio.listProducts(env.DB, code, true).then((l) => l[0]?.name ?? ''),
+      check: (id) => studio.checkImage(env, id),
+    })).catch(async (err) => { await audit(env.DB, 'ai', 'studio.image.ai.error', 'creative_candidates', { error: String(err?.message ?? err) }); return null; });
+    if (made) await audit(env.DB, 'ai', 'studio.image.ai.made', String(made.id), made);
+  }
   await grokAds.aiJudgeImages(env, 3).catch((err) => console.error('image judge', err));
   const sets = await grokAds.autoSets(env, cfg.days, limit).catch(async (err) => { console.error('auto sets', err); await audit(env.DB, 'ai', 'studio.autosets.error', 'creative_sets', { error: String(err?.message ?? err) }); return []; });
   if (sets.length) await audit(env.DB, 'ai', 'studio.autosets', 'creative_sets', sets);

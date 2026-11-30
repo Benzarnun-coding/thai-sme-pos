@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AUDIT_ACTION, bkkDayStart, cleanSettings, costOf, imageAiStatus, makeImage } from './openaiImage.ts';
+import { AUDIT_ACTION, autoImage, bkkDayStart, cleanSettings, costOf, imageAiStatus, inWorkHours, makeImage } from './openaiImage.ts';
 import { sqliteD1 } from './sqliteD1.ts';
 
 const schema = `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE audit (id INTEGER PRIMARY KEY, at TEXT, actor TEXT, action TEXT, target TEXT, detail TEXT);`;
+CREATE TABLE audit (id INTEGER PRIMARY KEY, at TEXT, actor TEXT, action TEXT, target TEXT, detail TEXT);
+CREATE TABLE style_cards (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE style_refs (id INTEGER PRIMARY KEY AUTOINCREMENT, card_id INTEGER NOT NULL, thumb BLOB NOT NULL, full BLOB NOT NULL, mime TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE creative_candidates (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, code TEXT NOT NULL, product_name TEXT NOT NULL DEFAULT '', promo TEXT NOT NULL DEFAULT '', hook TEXT NOT NULL DEFAULT '', style_id INTEGER, text TEXT, thumb BLOB, full BLOB, mime TEXT, prompt TEXT NOT NULL DEFAULT '', playbook_id INTEGER, batch TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', ai_check TEXT, tags TEXT);`;
 
 test('settings: default 10 a day, medium; bad values fall back or clamp', () => {
-  assert.deepEqual(cleanSettings({}), { max_per_day: 10, quality: 'medium' });
-  assert.deepEqual(cleanSettings({ max_per_day: 500, quality: 'ultra' }), { max_per_day: 100, quality: 'medium' });
-  assert.deepEqual(cleanSettings({ max_per_day: 0, quality: 'low' }), { max_per_day: 0, quality: 'low' });
+  assert.deepEqual(cleanSettings({}), { max_per_day: 10, quality: 'medium', auto: true, style_id: null });
+  assert.deepEqual(cleanSettings({ max_per_day: 500, quality: 'ultra', auto: false }), { max_per_day: 100, quality: 'medium', auto: false, style_id: null });
+  assert.deepEqual(cleanSettings({ max_per_day: 0, quality: 'low', style_id: '3' }), { max_per_day: 0, quality: 'low', auto: true, style_id: 3 });
 });
 
 test('the day starts at midnight Bangkok', () => {
@@ -40,3 +43,43 @@ test('off without the key; refuses past the daily cap before calling OpenAI', as
   const st = await imageAiStatus({ DB: d1, OPENAI_API_KEY: 'k' });
   assert.equal(st.ready, true); assert.equal(st.used_today, 1); assert.equal(st.model, 'gpt-image-2');
 });
+
+test('hourly picture: one for the first task, stored with its task key, sent with the real photo + style pictures', async () => {
+  const { d1, raw } = sqliteD1(schema);
+  raw.exec(`INSERT INTO style_cards (name, created_by, created_at) VALUES ('ไม่มีรูป', 'u', 'x'), ('หันหลัง', 'u', 'x');
+    INSERT INTO style_refs (card_id, thumb, full, mime, created_by, created_at) VALUES (2, x'01', x'ffd8ff01', 'image/jpeg', 'u', 'x');`);
+  const sent: FormData[] = [];
+  const orig = globalThis.fetch;
+  globalThis.fetch = (async (_u: any, init: any) => { sent.push(init.body); return new Response(JSON.stringify({ data: [{ b64_json: btoa('JPEGBYTES') }], usage: { input_tokens_details: { text_tokens: 100, image_tokens: 1000 }, output_tokens: 4000 } })); }) as typeof fetch;
+  const checked: number[] = [];
+  const deps = { prompt: async (code: string, st: number) => `prompt ${code} style ${st}`, productName: async () => '501/3 ยีนส์', check: async (id: number) => { checked.push(id); }, photo: async () => ({ data: new Uint8Array([0xff, 0xd8, 0xff, 0]), mime: 'image/jpeg' }) };
+  const tasks = [{ code: '501/3', key: 'back', text: 'นายแบบหันหลัง' }, { code: '801', key: 'new', text: 'สินค้าใหม่' }];
+  const noon = new Date('2026-11-30T05:00:00Z'), night = new Date('2026-11-30T15:00:00Z');
+  try {
+    assert.equal(await autoImage({ DB: d1 }, tasks, deps, noon), null); // no key
+    assert.equal(await autoImage({ DB: d1, OPENAI_API_KEY: 'k' }, tasks, deps, night), null); // 22:00 Bangkok
+    const made = await autoImage({ DB: d1, OPENAI_API_KEY: 'k' }, tasks, deps, noon);
+    assert.equal(made?.code, '501/3'); assert.equal(made?.key, 'back'); assert.equal(made?.cost, 0.129);
+  } finally { globalThis.fetch = orig; }
+  const row = raw.prepare('SELECT code, hook, style_id, mime, created_by, prompt, product_name, length(full) n, length(thumb) t FROM creative_candidates').get() as any;
+  assert.deepEqual({ ...row }, { code: '501/3', hook: 'back', style_id: 2, mime: 'image/jpeg', created_by: 'ai', prompt: 'prompt 501/3 style 2\n\nงานของภาพนี้: นายแบบหันหลัง', product_name: '501/3 ยีนส์', n: 9, t: 9 });
+  assert.deepEqual(checked, [made_id(raw)]);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].getAll('image[]').length, 2); // product photo + the style's one picture
+  assert.equal(sent[0].get('model'), 'gpt-image-2');
+  assert.equal(inWorkHours(new Date('2026-11-30T01:00:00Z')), true); // 08:00
+  assert.equal(inWorkHours(new Date('2026-11-30T13:00:00Z')), false); // 20:00
+});
+
+test('hourly picture: stops at the daily cap and when switched off', async () => {
+  const { d1 } = sqliteD1(schema);
+  const deps = { prompt: async () => 'p', productName: async () => '', check: async () => null, photo: async () => ({ data: new Uint8Array([1]), mime: 'image/jpeg' }) };
+  const noon = new Date('2026-11-30T05:00:00Z');
+  await d1.prepare(`INSERT INTO settings (key, value) VALUES ('studio_image_ai', '{"auto":false}')`).run();
+  assert.equal(await autoImage({ DB: d1, OPENAI_API_KEY: 'k' }, [{ code: '501', key: 'new', text: '' }], deps, noon), null);
+  await d1.prepare(`UPDATE settings SET value = '{"max_per_day":1}' WHERE key = 'studio_image_ai'`).run();
+  await d1.prepare('INSERT INTO audit (at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)').bind('2026-11-30T04:00:00.000Z', 'u', AUDIT_ACTION, '501', '{}').run();
+  assert.equal(await autoImage({ DB: d1, OPENAI_API_KEY: 'k' }, [{ code: '501', key: 'new', text: '' }], deps, noon), null);
+});
+
+function made_id(raw: any): number { return (raw.prepare('SELECT max(id) AS id FROM creative_candidates').get() as any).id; }

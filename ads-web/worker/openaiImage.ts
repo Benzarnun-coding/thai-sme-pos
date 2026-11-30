@@ -8,8 +8,8 @@
 import { productPhoto } from './studio.ts';
 
 export interface ImageAiEnv { DB: D1Database; OPENAI_API_KEY?: string; OPENAI_IMAGE_MODEL?: string }
-export interface ImageAiSettings { max_per_day: number; quality: 'low' | 'medium' | 'high' }
-const DEFAULTS: ImageAiSettings = { max_per_day: 10, quality: 'medium' };
+export interface ImageAiSettings { max_per_day: number; quality: 'low' | 'medium' | 'high'; auto: boolean; style_id: number | null }
+const DEFAULTS: ImageAiSettings = { max_per_day: 10, quality: 'medium', auto: true, style_id: null };
 export const AUDIT_ACTION = 'studio.image.ai';
 export const model = (env: ImageAiEnv) => env.OPENAI_IMAGE_MODEL || 'gpt-image-2';
 
@@ -19,7 +19,7 @@ export const PRICE = { text_in: 5, image_in: 8, image_out: 30 };
 export function cleanSettings(x: any): ImageAiSettings {
   const q = ['low', 'medium', 'high'].includes(x?.quality) ? x.quality : DEFAULTS.quality;
   const n = Number(x?.max_per_day);
-  return { max_per_day: Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : DEFAULTS.max_per_day, quality: q };
+  return { max_per_day: Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : DEFAULTS.max_per_day, quality: q, auto: x?.auto !== false, style_id: Number(x?.style_id) || null };
 }
 
 export async function loadImageAi(db: D1Database): Promise<ImageAiSettings> {
@@ -60,7 +60,9 @@ const ext = (mime: string) => (mime === 'image/png' ? 'png' : mime === 'image/we
  * One picture. Returns OpenAI's response as it came (JSON with data[0].b64_json and usage), streamed through so the
  * Worker never parses the ~0.5 MB of base64 (free-plan CPU limit). Throws a Thai message when it can't start.
  */
-export async function makeImage(env: ImageAiEnv, input: { code: string; style_id?: number | null; prompt: string }, user: string): Promise<Response> {
+type Photo = (db: D1Database, code: string) => Promise<{ data: Uint8Array; mime: string } | null>;
+
+async function callOpenAi(env: ImageAiEnv, input: { code: string; style_id?: number | null; prompt: string }, user: string, getPhoto: Photo = productPhoto): Promise<globalThis.Response> {
   if (!env.OPENAI_API_KEY) throw new Error('ยังไม่ได้ตั้ง OPENAI_API_KEY (ปิดอยู่)');
   const code = String(input.code ?? '').trim();
   const prompt = String(input.prompt ?? '').trim().slice(0, 30_000);
@@ -69,7 +71,7 @@ export async function makeImage(env: ImageAiEnv, input: { code: string; style_id
   const s = await loadImageAi(env.DB);
   const used = await usedToday(env.DB);
   if (used >= s.max_per_day) throw new Error(`วันนี้ให้ AI ทำภาพครบ ${s.max_per_day} ภาพแล้ว (เพดานต่อวัน)`);
-  const photo = await productPhoto(env.DB, code);
+  const photo = await getPhoto(env.DB, code);
   if (!photo) throw new Error('สินค้านี้ยังไม่มีรูปจริงในแคตตาล็อก AI จึงทำภาพให้ตรงของจริงไม่ได้');
 
   const form = new FormData();
@@ -79,6 +81,7 @@ export async function makeImage(env: ImageAiEnv, input: { code: string; style_id
   form.set('size', '1024x1024');
   form.set('quality', s.quality);
   form.set('output_format', 'jpeg');
+  form.set('output_compression', '80');
   form.append('image[]', new Blob([photo.data], { type: photo.mime }), `product.${ext(photo.mime)}`);
   if (input.style_id) {
     const { results } = await env.DB.prepare('SELECT full, mime FROM style_refs WHERE card_id = ? ORDER BY id LIMIT 2').bind(Number(input.style_id)).all<{ full: ArrayBuffer | number[]; mime: string }>();
@@ -90,6 +93,64 @@ export async function makeImage(env: ImageAiEnv, input: { code: string; style_id
   // Counted before the call, so a slow or failed call still uses one of today's tries (a failed one is usually free).
   await env.DB.prepare('INSERT INTO audit (at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)')
     .bind(new Date().toISOString(), user, AUDIT_ACTION, code, JSON.stringify({ model: model(env), quality: s.quality, style_id: input.style_id ?? null })).run();
-  const res = await fetch('https://api.openai.com/v1/images/edits', { method: 'POST', headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}` }, body: form });
+  return fetch('https://api.openai.com/v1/images/edits', { method: 'POST', headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}` }, body: form });
+}
+
+/** For the page's button: OpenAI's answer streamed through untouched (see above). */
+export async function makeImage(env: ImageAiEnv, input: { code: string; style_id?: number | null; prompt: string }, user: string): Promise<Response> {
+  const res = await callOpenAi(env, input, user);
   return new Response(res.body, { status: res.ok ? 200 : 502, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+}
+
+/** For the hourly run (no browser): the picture's bytes and what it cost. */
+export async function makeImageBytes(env: ImageAiEnv, input: { code: string; style_id?: number | null; prompt: string }, user: string, getPhoto?: Photo): Promise<{ bytes: Uint8Array; cost: number | null }> {
+  const res = await callOpenAi(env, input, user, getPhoto);
+  const d: any = await res.json().catch(() => ({}));
+  const b64 = d?.data?.[0]?.b64_json;
+  if (!res.ok || !b64) throw new Error(d?.error?.message ? `OpenAI: ${d.error.message}` : `OpenAI HTTP ${res.status}`);
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return { bytes, cost: costOf(d.usage) };
+}
+
+export interface AutoTask { code: string; key: string; text: string }
+
+/** The style the hourly run uses: settings `studio_image_ai`.style_id if it still exists, else the first card with pictures. */
+export async function autoStyle(db: D1Database, wanted: number | null): Promise<number | null> {
+  const { results } = await db.prepare('SELECT c.id, (SELECT count(*) FROM style_refs r WHERE r.card_id = c.id) AS refs FROM style_cards c ORDER BY c.id').all<{ id: number; refs: number }>();
+  return results.find((r) => r.id === wanted)?.id ?? results.find((r) => r.refs > 0)?.id ?? results[0]?.id ?? null;
+}
+
+/** Only between 08:00 and 20:00 Bangkok: the team can look at what came in the same day. */
+export const inWorkHours = (now: Date) => { const h = (now.getUTCHours() + 7) % 24; return h >= 8 && h < 20; };
+
+/**
+ * One picture per hourly run, for the first task of "งานวันนี้ของ Grok" (worker/grokTasks.ts). Stored like an
+ * uploaded one (task key in `hook`, the room's prompt + the task line in `prompt`), so the AI check, the image judge,
+ * autoSets and the Discord proposal take it from here. `thumb` = the full picture (the Worker can't resize).
+ * Returns null when it had nothing to do.
+ */
+export async function autoImage(
+  env: ImageAiEnv,
+  tasks: AutoTask[],
+  deps: { prompt: (code: string, styleId: number) => Promise<string>; productName: (code: string) => Promise<string>; check: (id: number) => Promise<unknown>; photo?: Photo },
+  now = new Date(),
+): Promise<{ id: number; code: string; key: string; cost: number | null } | null> {
+  if (!env.OPENAI_API_KEY || !inWorkHours(now)) return null;
+  const s = await loadImageAi(env.DB);
+  if (!s.auto || (await usedToday(env.DB, now)) >= s.max_per_day) return null;
+  const task = tasks.find((t) => t.code);
+  if (!task) return null;
+  const styleId = await autoStyle(env.DB, s.style_id);
+  if (!styleId) throw new Error('ยังไม่มีการ์ดสไตล์ (เพิ่มที่หน้าวัตถุดิบ)');
+  const prompt = `${await deps.prompt(task.code, styleId)}\n\nงานของภาพนี้: ${task.text}`;
+  const { bytes, cost } = await makeImageBytes(env, { code: task.code, style_id: styleId, prompt }, 'ai', deps.photo);
+  const r = await env.DB.prepare(
+    `INSERT INTO creative_candidates (kind, code, product_name, promo, style_id, thumb, full, mime, prompt, batch, created_by, created_at, hook)
+     VALUES ('image', ?1, ?2, '', ?3, ?4, ?4, 'image/jpeg', ?5, ?6, 'ai', ?7, ?8)`,
+  ).bind(task.code, await deps.productName(task.code).catch(() => ''), styleId, bytes, prompt.slice(0, 4000), crypto.randomUUID(), now.toISOString(), task.key === 'real' ? '' : task.key).run();
+  const id = Number(r.meta.last_row_id);
+  await deps.check(id).catch(() => null); // a failed check never loses the picture; the page has "ตรวจใหม่"
+  return { id, code: task.code, key: task.key, cost };
 }

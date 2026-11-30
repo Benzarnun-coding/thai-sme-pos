@@ -255,7 +255,14 @@ Still by hand in phase 1: making the pictures, Max's ✅ per ad, closing the sal
     the spend limit on platform.openai.com. Cap: settings `studio_image_ai` {max_per_day 10, quality medium}
     (`POST /api/studio/image-ai/settings`, owners), counted from audit rows `studio.image.ai` since midnight Bangkok,
     counted before the call. The page shows the cost of each picture from OpenAI's `usage` at list price
-    ($5 text in / $8 image in / $30 image out per 1M tokens, read 2026-11-30). Grok's own loop doesn't call it yet.
+    ($5 text in / $8 image in / $30 image out per 1M tokens, read 2026-11-30).
+    **By itself** (Benz 2026-11-30 "ให้เว็บมันทำภาพเอง … ไหลตาม Data"): the hourly studio cron (`studioCron`, first
+    step) makes ONE picture per run for the first task of "งานวันนี้ของ Grok" (`autoImage`; 08:00–20:00 Bangkok;
+    same daily cap; settings `auto` (default true), `style_id` (else the first style card with pictures)). Prompt =
+    `learnedImagePrompt` + "งานของภาพนี้: <task line>"; stored with the task key, `created_by 'ai'`, thumb = the full
+    JPEG (the Worker can't resize; `output_compression 80`); then `checkImage`. From there the existing loop runs:
+    image judge → autoSets (caption) → ad gate → Discord proposal → **Max's ✅ still opens the ad** (spend). A picture
+    the check holds back still counts as that task tried. Audit `studio.image.ai.made` / `.error`.
 
 Not done yet: the AI judge still decides room pairs (real ROAS reaches it through `provenPosts` and, from
 2026-11-26, the per-hook real results); promos

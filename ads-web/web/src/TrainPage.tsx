@@ -154,8 +154,8 @@ export function TrainApp() {
   };
   const [link, setLink] = useState('');
   // The site makes the picture itself (OpenAI, worker/openaiImage.ts): off until OPENAI_API_KEY is set, capped per day.
-  const [ai, setAi] = useState<{ ready: boolean; model: string; used_today: number; max_per_day: number; quality: string } | null>(null);
-  const loadAi = () => call<{ ready: boolean; model: string; used_today: number; max_per_day: number; quality: string }>('GET', '/api/studio/image-ai').then(setAi).catch(() => null);
+  const [ai, setAi] = useState<{ ready: boolean; model: string; used_today: number; max_per_day: number; quality: string; auto: boolean } | null>(null);
+  const loadAi = () => call<{ ready: boolean; model: string; used_today: number; max_per_day: number; quality: string; auto: boolean }>('GET', '/api/studio/image-ai').then(setAi).catch(() => null);
   useEffect(() => { loadAi(); }, []);
   const makeWithAi = async () => {
     if (!code || !prompt.trim()) return toast('เลือกสินค้าและขอ prompt ก่อน', 'bad');
@@ -259,7 +259,7 @@ export function TrainApp() {
               {ai?.ready ? (
                 <>
                   <button disabled={busy || !code || !prompt.trim() || ai.used_today >= ai.max_per_day} onClick={makeWithAi}>{busy ? 'กำลังทำ…' : '🤖 ให้ AI ทำภาพเลย (OpenAI)'}</button>
-                  <span className="small muted">วันนี้ใช้ {ai.used_today}/{ai.max_per_day} ภาพ · {ai.model} {ai.quality} · ใช้ prompt ด้านล่าง + รูปสินค้าจริง{styleId ? ' + รูปสไตล์ 2 รูป' : ''} · ภาพเข้าห้องเหมือนอัปโหลดเอง</span>
+                  <span className="small muted">วันนี้ใช้ {ai.used_today}/{ai.max_per_day} ภาพ · {ai.model} {ai.quality} · ใช้ prompt ด้านล่าง + รูปสินค้าจริง{styleId ? ' + รูปสไตล์ 2 รูป' : ''} · ภาพเข้าห้องเหมือนอัปโหลดเอง{ai.auto ? ' · ระบบทำเองชั่วโมงละ 1 ภาพ (08:00–20:00) ตามงานวันนี้ของ Grok นับรวมในเพดานนี้' : ''}</span>
                 </>
               ) : ai && <span className="small muted">AI ทำภาพเอง: ปิดอยู่ (ยังไม่ได้ตั้ง OPENAI_API_KEY)</span>}
             </div>
