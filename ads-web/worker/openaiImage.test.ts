@@ -115,3 +115,20 @@ test('hourly picture: a product with no real photo is skipped for the next task;
     await assert.rejects(autoImage({ DB: d1, OPENAI_API_KEY: 'k' }, [tasks[0]], deps([]), noon), /NOPIC/);
   } finally { globalThis.fetch = orig; }
 });
+
+test('colours: the model\'s other colours go in too, the ones Max named first (ดำ กรม เทา น้ำตาล)', async () => {
+  const { colourOf, familyOf, pickColours, colourSet, colourLine } = await import('./openaiImage.ts');
+  assert.equal(familyOf('Ni9-1'), 'Ni9'); assert.equal(familyOf('501/2'), '501'); assert.equal(familyOf('501/D1'), '501/D1');
+  assert.equal(colourOf('Ni9-2 กางเกงขาสั้น ผ้าไม่ยืด สีกรม แบบซิป'), 'กรม');
+  const ni9 = [['Ni9-1', 'ดำ'], ['Ni9-2', 'กรม'], ['Ni9-3', 'น้ำตาล'], ['Ni9-4', 'เขียวขี้ม้า'], ['Ni9-5', 'เทา']].map(([code, c]) => ({ code, name: `${code} กางเกงขาสั้น สี${c} แบบซิป` }));
+  assert.deepEqual(pickColours(ni9[2], ni9).map((x) => x.colour), ['น้ำตาล', 'ดำ', 'กรม']);
+  assert.deepEqual(pickColours(ni9[0], ni9).map((x) => x.colour), ['ดำ', 'กรม', 'เทา']);
+  const { d1, raw } = sqliteD1(`CREATE TABLE catalog (code TEXT, name TEXT);`);
+  for (const p of ni9) raw.prepare('INSERT INTO catalog VALUES (?, ?)').run(p.code, p.name);
+  raw.prepare('INSERT INTO catalog VALUES (?, ?)').run('Ni9-10X', 'อื่น สีแดง');
+  const photo = async (_db: D1Database, code: string) => (code === 'Ni9-2' ? null : { data: new Uint8Array([1]), mime: 'image/jpeg' });
+  const set = await colourSet(d1, 'Ni9-1', photo);
+  assert.deepEqual(set.map((x) => x.code), ['Ni9-1', 'Ni9-5', 'Ni9-3']); // กรม has no photo → next colour
+  assert.match(colourLine(set), /3 สี.*สีดำ \(รูปที่ 1\), สีเทา \(รูปที่ 2\), สีน้ำตาล \(รูปที่ 3\)/);
+  assert.deepEqual(await colourSet(d1, 'TS-03X', photo), []);
+});

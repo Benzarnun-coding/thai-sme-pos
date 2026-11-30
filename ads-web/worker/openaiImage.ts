@@ -65,7 +65,7 @@ type Photo = (db: D1Database, code: string) => Promise<{ data: Uint8Array; mime:
 async function callOpenAi(env: ImageAiEnv, input: { code: string; style_id?: number | null; prompt: string }, user: string, getPhoto: Photo = productPhoto): Promise<globalThis.Response> {
   if (!env.OPENAI_API_KEY) throw new Error('ยังไม่ได้ตั้ง OPENAI_API_KEY (ปิดอยู่)');
   const code = String(input.code ?? '').trim();
-  const prompt = String(input.prompt ?? '').trim().slice(0, 30_000);
+  let prompt = String(input.prompt ?? '').trim().slice(0, 30_000);
   if (!code) throw new Error('เลือกสินค้าก่อน');
   if (!prompt) throw new Error('ขอ prompt ก่อน (ปุ่ม "ขอ prompt")');
   const s = await loadImageAi(env.DB);
@@ -73,6 +73,10 @@ async function callOpenAi(env: ImageAiEnv, input: { code: string; style_id?: num
   if (used >= s.max_per_day) throw new Error(`วันนี้ให้ AI ทำภาพครบ ${s.max_per_day} ภาพแล้ว (เพดานต่อวัน)`);
   const photo = await getPhoto(env.DB, code);
   if (!photo) throw new Error('สินค้านี้ยังไม่มีรูปจริงในแคตตาล็อก AI จึงทำภาพให้ตรงของจริงไม่ได้');
+  // Max 2026-11-30: one colour per picture sells badly in chat ("มีกี่สี?"). The other colours of the same model go in
+  // as real photos too, so the picture shows 2–3 colours side by side with their names.
+  const colours = await colourSet(env.DB, code, getPhoto);
+  if (colours.length > 1) prompt = `${prompt}\n\n${colourLine(colours)}`;
 
   const form = new FormData();
   form.set('model', model(env));
@@ -82,7 +86,8 @@ async function callOpenAi(env: ImageAiEnv, input: { code: string; style_id?: num
   form.set('quality', s.quality);
   form.set('output_format', 'jpeg');
   form.set('output_compression', '80');
-  form.append('image[]', new Blob([photo.data], { type: photo.mime }), `product.${ext(photo.mime)}`);
+  if (colours.length > 1) colours.forEach((c, i) => form.append('image[]', new Blob([c.photo.data], { type: c.photo.mime }), `colour${i + 1}.${ext(c.photo.mime)}`));
+  else form.append('image[]', new Blob([photo.data], { type: photo.mime }), `product.${ext(photo.mime)}`);
   if (input.style_id) {
     const { results } = await env.DB.prepare('SELECT full, mime FROM style_refs WHERE card_id = ? ORDER BY id LIMIT 2').bind(Number(input.style_id)).all<{ full: ArrayBuffer | number[]; mime: string }>();
     results.forEach((r, i) => {
@@ -92,7 +97,7 @@ async function callOpenAi(env: ImageAiEnv, input: { code: string; style_id?: num
   }
   // Counted before the call, so a slow or failed call still uses one of today's tries (a failed one is usually free).
   await env.DB.prepare('INSERT INTO audit (at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)')
-    .bind(new Date().toISOString(), user, AUDIT_ACTION, code, JSON.stringify({ model: model(env), quality: s.quality, style_id: input.style_id ?? null })).run();
+    .bind(new Date().toISOString(), user, AUDIT_ACTION, code, JSON.stringify({ model: model(env), quality: s.quality, style_id: input.style_id ?? null, colours: colours.map((c) => c.code) })).run();
   return fetch('https://api.openai.com/v1/images/edits', { method: 'POST', headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}` }, body: form });
 }
 
@@ -207,4 +212,45 @@ export async function saveKey(db: D1Database, raw: unknown, user: string, check:
 
 export async function removeKey(db: D1Database): Promise<void> {
   await db.prepare('DELETE FROM app_secrets WHERE name = ?').bind(KEY_NAME).run();
+}
+
+// ---- several colours of one model in one picture (Max 2026-11-30) ----
+
+/** "Ni9-1" and "501/2" → "Ni9" / "501": the model; the trailing number is the colour. Letters (501/D1) are another cut. */
+export const familyOf = (code: string) => code.replace(/[-/]\d+$/, '');
+/** The colour word in a catalog name: "… ผ้าไม่ยืด สีกรม แบบซิป" → "กรม". */
+export const colourOf = (name: string) => /สี\s*([^\s,()]+)/.exec(name)?.[1] ?? '';
+/** Which colours to show next to the product's own: the ones Max named first (ดำ กรม เทา น้ำตาล), then the rest. */
+const PREFERRED = ['ดำ', 'กรม', 'เทา', 'น้ำตาล'];
+export function pickColours(main: { code: string; name: string }, siblings: { code: string; name: string }[], max = 3): { code: string; colour: string }[] {
+  const rank = (c: string) => { const i = PREFERRED.findIndex((p) => c.startsWith(p)); return i < 0 ? PREFERRED.length : i; };
+  const mine = colourOf(main.name);
+  const others = siblings.filter((x) => x.code !== main.code).map((x) => ({ code: x.code, colour: colourOf(x.name) }))
+    .filter((x) => x.colour && x.colour !== mine).sort((a, b) => rank(a.colour) - rank(b.colour));
+  const seen = new Set([mine]);
+  const out = [{ code: main.code, colour: mine }];
+  for (const o of others) { if (out.length >= max) break; if (!seen.has(o.colour)) { seen.add(o.colour); out.push(o); } }
+  return out;
+}
+
+export function colourLine(cs: { colour: string }[]): string {
+  const list = cs.map((c, i) => `สี${c.colour || '?'} (รูปที่ ${i + 1})`).join(', ');
+  return `ภาพนี้ต้องโชว์ ${cs.length} สีของรุ่นนี้เรียงกัน: ${list} — แต่ละตัวต้องเหมือนรูปจริงของสีนั้น (สีผ้า ทรง ตะเข็บ ป้าย) พร้อมชื่อสีกำกับใต้แต่ละตัว ลูกค้าต้องเห็นจากภาพเลยว่ามีกี่สี ราคาเดียวกันทุกสี (ข้อนี้ทับข้อความเรื่องสีเดียวในส่วนอื่นของ prompt)`;
+}
+
+/** The product and up to two other colours of its model, each with its real photo. Falls back to the product alone. */
+export async function colourSet(db: D1Database, code: string, getPhoto: Photo): Promise<{ code: string; colour: string; photo: { data: Uint8Array; mime: string } }[]> {
+  const fam = familyOf(code);
+  if (fam === code) return [];
+  const { results } = await db.prepare(`SELECT code, min(name) AS name FROM catalog WHERE code LIKE ?1 GROUP BY code`).bind(`${fam}%`).all<{ code: string; name: string }>().catch(() => ({ results: [] as { code: string; name: string }[] }));
+  const sibs = results.filter((r) => familyOf(r.code).toLowerCase() === fam.toLowerCase() && r.code.toLowerCase() !== fam.toLowerCase());
+  const main = sibs.find((r) => r.code.toLowerCase() === code.toLowerCase());
+  if (!main) return [];
+  const out: { code: string; colour: string; photo: { data: Uint8Array; mime: string } }[] = [];
+  for (const c of pickColours(main, sibs, 5)) {
+    if (out.length >= 3) break;
+    const photo = await getPhoto(db, c.code).catch(() => null);
+    if (photo) out.push({ ...c, photo });
+  }
+  return out;
 }

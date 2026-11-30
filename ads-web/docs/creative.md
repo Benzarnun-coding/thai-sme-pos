@@ -268,6 +268,10 @@ Still by hand in phase 1: making the pictures, Max's ✅ per ad, closing the sal
     which goes whole to the page). Only the source and last 4 characters ever come back (`/api/openai-key`). Every
     use goes through `withOpenAiKey`: a Worker secret `OPENAI_API_KEY` wins over the pasted one. Readable by whoever
     can read the D1 database; the spend limit on platform.openai.com is the backstop.
+    **Several colours** (Max 2026-11-30: one colour sells badly in chat, customers ask how many colours): the other
+    colours of the model (same code with another trailing number: Ni9-1/-2/-3, 501/1/2/3; colour from the catalog
+    name "สี…") go in as real photos, up to 3, Max's order first (ดำ กรม เทา น้ำตาล), and the prompt names each
+    (`colourSet`, `colourLine`); a colour without a photo is skipped; a code without siblings stays one colour.
     **Product type** (2026-11-30): the first picture (TS-03, a T-shirt) came out with "ยีนส์" and waist sizes because
     `AD_RULES` only knew jeans. `garmentKind` (name/code: กางเกง/ยีนส์ → bottom, else เสื้อ/shirt/TS- → top, else
     bottom) picks `adRules(kind)` in `imagePrompt`, `learnedImagePrompt` and the ad gate; tops: a person wearing it,
