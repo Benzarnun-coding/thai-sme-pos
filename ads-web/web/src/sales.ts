@@ -64,7 +64,18 @@ export function byStore(rows: SaleRow[], d: SalesData): StoreTotal[] {
   return [...m.values()].sort((a, b) => b.qty - a.qty);
 }
 
-export interface ProductTotal { key: string; label: string; tab: string; spu: string; qty: number; channels: Record<Channel, number>; known: boolean }
+export interface ProductTotal { key: string; label: string; tab: string; spu: string; qty: number; channels: Record<Channel, number>; known: boolean; sizes: Record<string, number> }
+
+/** Size of a sold piece: the catalog's size, else the SKU's last part; '?' when neither is known. */
+export function sizeOfSku(size: string | undefined, sku: string): string {
+  const s = String(size ?? '').trim() || (sku.split('-').length >= 3 ? sku.split('-').slice(-1)[0] : '');
+  return s || '?';
+}
+
+/** Sizes of a product sorted as numbers when they are (28, 29 … 44), else by name. */
+export function sortedSizes(sizes: Record<string, number>): [string, number][] {
+  return Object.entries(sizes).sort(([a], [b]) => (Number(a) - Number(b)) || a.localeCompare(b));
+}
 
 /** Per product (all sizes) via the catalog; SKUs the catalog does not know are listed as they are. */
 export function byProduct(rows: SaleRow[], lookup: Lookup): ProductTotal[] {
@@ -73,8 +84,10 @@ export function byProduct(rows: SaleRow[], lookup: Lookup): ProductTotal[] {
     const c = lookup.rows.get(skuKey(r.sku));
     const key = c ? `${c.tab}|${spuOf(c.sku)}` : `?${r.sku || r.name}`;
     const label = c ? labelFor(c, 'warehouse', lookup) : (r.name || r.sku.replace(/^\?/, '') || '(ไม่มี SKU)');
-    const p = m.get(key) ?? { key, label, tab: c?.tab ?? '', spu: c ? spuOf(c.sku) : '', qty: 0, channels: emptyChannels(), known: !!c };
+    const p = m.get(key) ?? { key, label, tab: c?.tab ?? '', spu: c ? spuOf(c.sku) : '', qty: 0, channels: emptyChannels(), known: !!c, sizes: {} };
     p.qty += r.qty;
+    const size = sizeOfSku(c?.size, r.sku);
+    p.sizes[size] = (p.sizes[size] ?? 0) + r.qty;
     p.channels[r.channel] += r.qty;
     m.set(key, p);
   }

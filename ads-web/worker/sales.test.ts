@@ -58,6 +58,7 @@ test('per store, product, warehouse and the cost of what was sold', () => {
   assert.deepEqual(products.map((p) => [p.label, p.qty, p.channels.TikTok, p.channels.Facebook, p.known]), [
     ['501/1 มิดไนท์', 8, 3, 4, true], ['ขาสั้น ST ดำ', 2, 2, 0, true], ['UNKNOWN-X-Y-1', 1, 0, 0, false],
   ]);
+  assert.deepEqual(products[0].sizes, { '30': 7, '32': 1 }, 'pieces per size');
   assert.deepEqual(byWarehouse(rows, lookup).map((w) => [w.tab, w.qty, w.products]), [['PK', 8, 1], ['CM', 2, 1], ['(ไม่มีในแคตตาล็อก)', 1, 1]]);
   assert.deepEqual(costOf(rows, lookup), { cost: 8 * 110, unpriced: 3 });
 });

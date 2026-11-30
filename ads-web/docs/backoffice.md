@@ -116,6 +116,7 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
 - `GET /api/sales?from&to` (≤ 62 days). Bigseller from `purchase_items`: each order + SKU counted once, on the day of
   the round where it first appeared (in-process orders come back in later rounds). Page365 (Facebook) from
   `p365_orders` by the order's date.
+- Product tab: search, click a row for pieces per size, tick 2–4 products to compare per size (`sizes` in `byProduct`, same rows as the totals).
 - Daily chart + table by channel with which source had a file that day; tabs by sales store / product / warehouse.
   "ต้นทุนของเรา" = cost of what was sold, labelled as not sales. Revenue here is Facebook only; money for every
   channel is on the profit page. Rounds saved before 2026-10-15 have no order rows (upload the file again).

@@ -6,7 +6,7 @@ import { api, type SalesData } from './api.ts';
 import { thumb, webToRow, type CatalogRow } from './catalog.ts';
 import { num } from './fmt.ts';
 import { makeLookup, thaiShortDate } from './purchase.ts';
-import { byDay, byProduct, byStore, byWarehouse, CHANNELS, costOf, saleRows, type Channel, type DayTotal } from './sales.ts';
+import { byDay, byProduct, byStore, byWarehouse, CHANNELS, costOf, saleRows, sortedSizes, type Channel, type DayTotal } from './sales.ts';
 import { Icon, useUi } from './ui.tsx';
 import { useCatalog } from './useCatalog.ts';
 import { HomeLogo, SiteNav } from './SiteNav.tsx';
@@ -35,6 +35,9 @@ export function UnitsApp() {
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<'stores' | 'products' | 'warehouses'>('stores');
   const [channel, setChannel] = useState<Channel | null>(null);
+  const [q, setQ] = useState('');
+  const [open, setOpen] = useState<string | null>(null);
+  const [cmp, setCmp] = useState<string[]>([]);
 
   useEffect(() => { try { if (preset) localStorage.setItem(RANGE_KEY, String(preset)); } catch { /* private mode */ } }, [preset]);
   useEffect(() => {
@@ -53,6 +56,9 @@ export function UnitsApp() {
   const days = useMemo(() => (data ? byDay(sales, data) : []), [sales, data]);
   const stores = useMemo(() => (data ? byStore(shown, data) : []), [shown, data]);
   const products = useMemo(() => byProduct(shown, lookup), [shown, lookup]);
+  const visible = useMemo(() => { const t = q.trim().toLowerCase(); return t ? products.filter((p) => `${p.label} ${p.spu}`.toLowerCase().includes(t)) : products; }, [products, q]);
+  const compared = useMemo(() => cmp.map((k) => products.find((p) => p.key === k)).filter((p): p is NonNullable<typeof p> => !!p), [cmp, products]);
+  const toggleCmp = (k: string) => setCmp((c) => (c.includes(k) ? c.filter((x) => x !== k) : c.length >= 4 ? c : [...c, k]));
   const warehouses = useMemo(() => byWarehouse(shown, lookup), [shown, lookup]);
   const cost = useMemo(() => costOf(shown, lookup), [shown, lookup]);
   const imageOf = useMemo(() => {
@@ -173,11 +179,31 @@ export function UnitsApp() {
             </table>
           )}
           {tab === 'products' && (
+            <>
+            <div className="units-filter" style={{ padding: '8px 18px' }}>
+              <input type="search" placeholder="ค้นหารหัส / ชื่อ เช่น 501/1" value={q} onChange={(e) => setQ(e.target.value)} />
+              <span className="muted small"> กดแถวเพื่อดูยอดแยกไซส์ · ติ๊กช่องซ้ายเพื่อเทียบ 2–4 รหัส (ช่วงวันและช่องทางตามที่เลือกด้านบน · นับจากจำนวนตัวในหน้านี้)</span>
+            </div>
+            {compared.length >= 2 && (
+              <div style={{ padding: '0 18px 12px' }}>
+                <h3>เทียบรหัส</h3>
+                <table className="data-table">
+                  <thead><tr><th>ไซส์</th>{compared.map((p) => <th key={p.key} className="num">{p.label}</th>)}</tr></thead>
+                  <tbody>
+                    {[...new Set(compared.flatMap((p) => Object.keys(p.sizes)))].sort((a, b) => (Number(a) - Number(b)) || a.localeCompare(b)).map((sz) => (
+                      <tr key={sz}><td>{sz}</td>{compared.map((p) => <td key={p.key} className="num">{p.sizes[sz] ? num(p.sizes[sz]) : '—'}</td>)}</tr>
+                    ))}
+                    <tr><td><b>รวม</b></td>{compared.map((p) => <td key={p.key} className="num"><b>{num(p.qty)}</b></td>)}</tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
             <table className="data-table">
-              <thead><tr><th>สินค้า</th><th>โกดัง</th><th className="num">ตัว</th>{CHANNELS.filter((c) => channelTotals.some((x) => x.c === c)).map((c) => <th key={c} className="num">{c}</th>)}</tr></thead>
+              <thead><tr><th></th><th>สินค้า</th><th>โกดัง</th><th className="num">ตัว</th>{CHANNELS.filter((c) => channelTotals.some((x) => x.c === c)).map((c) => <th key={c} className="num">{c}</th>)}</tr></thead>
               <tbody>
-                {products.slice(0, 100).map((p) => (
-                  <tr key={p.key}>
+                {visible.slice(0, 100).flatMap((p) => [
+                  <tr key={p.key} onClick={() => setOpen(open === p.key ? null : p.key)} style={{ cursor: 'pointer' }}>
+                    <td onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label="เทียบ" checked={cmp.includes(p.key)} disabled={!cmp.includes(p.key) && cmp.length >= 4} onChange={() => toggleCmp(p.key)} /></td>
                     <td>
                       <span className="units-product">
                         {p.known && imageOf(p.key) ? <img src={imageOf(p.key)} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="units-noimg" />}
@@ -187,10 +213,19 @@ export function UnitsApp() {
                     <td>{p.tab || '—'}</td>
                     <td className="num"><b>{num(p.qty)}</b></td>
                     {CHANNELS.filter((c) => channelTotals.some((x) => x.c === c)).map((c) => <td key={c} className="num">{p.channels[c] ? num(p.channels[c]) : '—'}</td>)}
-                  </tr>
-                ))}
+                  </tr>,
+                  open === p.key && (
+                    <tr key={`${p.key}#sizes`}>
+                      <td></td>
+                      <td colSpan={3 + CHANNELS.filter((c) => channelTotals.some((x) => x.c === c)).length} className="small">
+                        {sortedSizes(p.sizes).map(([sz, n]) => <span key={sz} className="pill" style={{ marginRight: 6 }}>ไซส์ {sz}: <b>{num(n)}</b></span>)}
+                      </td>
+                    </tr>
+                  ),
+                ])}
               </tbody>
             </table>
+            </>
           )}
           {tab === 'warehouses' && (
             <table className="data-table">
