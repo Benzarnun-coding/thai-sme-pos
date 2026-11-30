@@ -9,13 +9,13 @@
 // total/day cap (only grows through `cap`), 3,200 per campaign, 15 test slots, and the kill switch, which stops
 // grok / dup / cap. Each switch is on the Settings page (owners).
 
-export interface Autopilot { grok: boolean; dup: boolean; cap: boolean; botkb: boolean; stage: boolean }
-export const AUTOPILOT_OFF: Autopilot = { grok: false, dup: false, cap: false, botkb: false, stage: false };
+export interface Autopilot { grok: boolean; dup: boolean; cap: boolean; botkb: boolean; stage: boolean; brain: boolean }
+export const AUTOPILOT_OFF: Autopilot = { grok: false, dup: false, cap: false, botkb: false, stage: false, brain: false };
 /** Who decided, in the proposal rows, audit and Discord. */
 export const AUTO_WHO = 'ออโต้ (autopilot)';
 
 export function cleanAutopilot(x: any): Autopilot {
-  return { grok: x?.grok === true, dup: x?.dup === true, cap: x?.cap === true, botkb: x?.botkb === true, stage: x?.stage === true };
+  return { grok: x?.grok === true, dup: x?.dup === true, cap: x?.cap === true, botkb: x?.botkb === true, stage: x?.stage === true, brain: x?.brain === true };
 }
 
 export async function loadAutopilot(db: D1Database): Promise<Autopilot> {

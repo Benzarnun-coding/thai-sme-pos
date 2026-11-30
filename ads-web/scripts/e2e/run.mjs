@@ -41,7 +41,7 @@ try {
   const visible = (sel) => page.locator(sel).first().waitFor({ state: 'visible', timeout: 10_000 });
 
   // Every page in the link bar loads and shows the bar.
-  for (const path of ['/', '/catalog', '/catalog/orders', '/catalog/sales', '/catalog/profit', '/catalog/stock', '/catalog/todo', '/botkb', '/requests', '/studio/posts', '/studio', '/studio/train', '/studio/sets']) {
+  for (const path of ['/', '/catalog', '/catalog/orders', '/catalog/sales', '/catalog/profit', '/catalog/stock', '/catalog/todo', '/botkb', '/requests', '/studio/posts', '/studio', '/studio/train', '/studio/sets', '/brain']) {
     await step(`open ${path}`, async () => { await page.goto(base + path); await visible('.site-nav'); });
   }
 

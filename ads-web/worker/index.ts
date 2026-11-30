@@ -76,6 +76,7 @@ import * as autopilot from './autopilot.ts';
 import { findIssues, gatherFacts, watchMessage } from './watchdog.ts';
 import { digestText, gatherDigest } from './adsDigest.ts';
 import { inboxStep } from './teamInbox.ts';
+import * as brain from './brain.ts';
 import { autoSendMode, dryList as autoSendDry, WAIT_MIN as AUTO_SEND_WAIT } from './autoSend.ts';
 import { nameHashes, pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
 import { BadRequest, validateWebCost, validateCampaignSetting, validateSection, validateSettings, validateStage } from './validate.ts';
@@ -208,6 +209,66 @@ async function postAdsDigest(env: Env): Promise<{ text: string; posted: boolean 
   else if (env.DISCORD_WEBHOOK_URL) posted = await pushDiscord(text, env.DISCORD_WEBHOOK_URL).catch(() => false);
   await audit(env.DB, 'ai', 'ads.digest', d.date, { posted, launched: d.launched.length, copies: d.copies.length, paused: d.paused.length });
   return { text, posted };
+}
+
+/** The central brain (brain.ts): the week's facts → Claude → bounded changes, a note in D1 and Discord. */
+async function runBrain(env: Env, trigger: string, opts: { dry?: boolean } = {}): Promise<{ plan: brain.BrainPlan; applied: string[]; text: string; facts: brain.BrainFacts }> {
+  const since7 = new Date(Date.now() - 7 * 86_400_000).toISOString();
+  const [g, ideas, settings, cfg, img, ap, lastRun, launched, graduated, stoppedRows, notes, last] = await Promise.all([
+    loadGoal(env), buildPostIdeas(env), loadSettings(env.DB), grokAds.loadStudioAds(env.DB), imageAi.loadImageAi(env.DB), autopilot.loadAutopilot(env.DB),
+    env.DB.prepare('SELECT report FROM runs WHERE dry_run = 0 ORDER BY run_at DESC LIMIT 1').first<{ report: string }>(),
+    env.DB.prepare(`SELECT count(*) n FROM audit WHERE action = 'grokad.launched' AND at >= ?`).bind(since7).first<{ n: number }>(),
+    env.DB.prepare(`SELECT count(*) n FROM audit WHERE action = 'campaign.stage' AND at >= ? AND detail LIKE '%Grok%' AND (detail LIKE '%"to":"testing"%' OR detail LIKE '%"to":"winning"%')`).bind(since7).first<{ n: number }>(),
+    env.DB.prepare(`SELECT detail FROM audit WHERE action = 'grokad.stopped' AND at >= ?`).bind(since7).all<{ detail: string }>(),
+    env.DB.prepare(`SELECT author, text FROM team_notes ORDER BY at DESC LIMIT 5`).all<{ author: string; text: string }>().then((r) => r.results).catch(() => []),
+    env.DB.prepare('SELECT text FROM brain_notes ORDER BY at DESC LIMIT 1').first<{ text: string }>().catch(() => null),
+  ]);
+  const lessons = await loadLessons(env.DB, TASK_LABEL, studio.HOOKS, ideas.breakeven).catch(() => null);
+  let dailyNow: number | null = null;
+  try { dailyNow = Number(JSON.parse(lastRun?.report ?? '{}').totals?.daily_budget_after) || null; } catch { /* none */ }
+  const facts: brain.BrainFacts = {
+    month: g.month, goal_net: g.goal.monthly_net, net_so_far: g.net, projected: g.projected, needed_per_day: g.needed_per_day,
+    mer_7d: g.mer_7d, gross_margin: g.gross_margin, days_counted: g.days.length, days_in_month: g.days_in_month, breakeven: ideas.breakeven ?? null,
+    families: (ideas.families ?? []).slice(0, 15).map((f: any) => ({ family: f.family, label: f.label, orders: f.orders, pieces: f.pieces, spend: Math.round(f.spend), roas: f.roas === null ? null : Math.round(f.roas * 100) / 100, net_before_ads: Math.round(f.net_before_ads) })),
+    picture_lessons: lessons?.image_lines ?? [], caption_lessons: lessons?.caption_lines ?? [],
+    tests: { running: await grokAds.testSlotsUsed(env.DB), slots: cfg.max_active, launched_7d: launched?.n ?? 0, graduated_7d: graduated?.n ?? 0,
+      stopped_7d: stoppedRows.results.reduce((t, r) => { try { return t + (JSON.parse(r.detail).sets?.length ?? 0); } catch { return t; } }, 0) },
+    budget: { total_daily_cap: settings.guardrails.max_total_daily_budget, daily_now: dailyNow },
+    settings_now: { scale_mer: settings.goal.scale_mer, test_budget: cfg.budget, images_per_day: img.max_per_day },
+    team_notes: notes.map((n) => `${n.author}: ${n.text.slice(0, 200)}`), last_brain: last?.text ?? null,
+  };
+  const pr = brain.brainPrompt(facts);
+  const out = await studio.askClaude(env, pr.system, [{ type: 'text', text: pr.user }], 4000, 'high');
+  const plan = brain.parsePlan(out.text, new Set(facts.families.map((f) => f.family.toUpperCase())));
+  const applied: string[] = [];
+  if (ap.brain && !opts.dry) {
+    const before = await brain.loadBrainChoice(env.DB);
+    await env.DB.prepare(`INSERT INTO settings (key, value) VALUES ('brain', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(JSON.stringify({ focus: plan.focus, avoid: plan.avoid, at: new Date().toISOString() })).run();
+    if (plan.focus.join() !== before.focus.join()) applied.push(`ดันกลุ่ม (แอดทดสอบทำก่อน): ${plan.focus.join(', ') || '— ไม่มี'}${before.focus.length ? ` (เดิม ${before.focus.join(', ')})` : ''}`);
+    if (plan.avoid.join() !== before.avoid.join()) applied.push(`พักกลุ่ม (ไม่ทำแอดทดสอบใหม่): ${plan.avoid.join(', ') || '— ไม่มี'}${before.avoid.length ? ` (เดิม ${before.avoid.join(', ')})` : ''}`);
+    if (plan.settings.scale_mer !== undefined && plan.settings.scale_mer !== settings.goal.scale_mer) {
+      await saveSettings(env.DB, { ...settings, goal: { ...settings.goal, scale_mer: plan.settings.scale_mer } });
+      applied.push(`เกณฑ์ขยายเพดานงบ (MER จริง 7 วัน): ${settings.goal.scale_mer} → ${plan.settings.scale_mer}`);
+    }
+    if (plan.settings.test_budget !== undefined && plan.settings.test_budget !== cfg.budget) {
+      await grokAds.saveStudioAds(env.DB, { budget: plan.settings.test_budget });
+      applied.push(`งบเริ่มแอดทดสอบ: ${cfg.budget} → ${plan.settings.test_budget} บาท/วัน`);
+    }
+    if (plan.settings.images_per_day !== undefined && plan.settings.images_per_day !== img.max_per_day) {
+      await env.DB.prepare(`INSERT INTO settings (key, value) VALUES ('studio_image_ai', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(JSON.stringify({ ...img, max_per_day: plan.settings.images_per_day })).run();
+      applied.push(`ภาพที่ระบบทำต่อวัน: ${img.max_per_day} → ${plan.settings.images_per_day}`);
+    }
+    if (applied.length) await audit(env.DB, 'brain', 'brain.apply', 'settings', { applied, before: { ...before, scale_mer: settings.goal.scale_mer, test_budget: cfg.budget, images_per_day: img.max_per_day } });
+  }
+  const ids = idList(env.DISCORD_APPROVER_IDS);
+  const text = brain.brainText(plan, ap.brain ? applied : [...(plan.focus.length ? [`(เสนอ) ดันกลุ่ม ${plan.focus.join(', ')}`] : []), ...(plan.avoid.length ? [`(เสนอ) พักกลุ่ม ${plan.avoid.join(', ')}`] : [])], ids.map((id) => `<@${id}>`).join(' '));
+  if (!opts.dry) {
+    await env.DB.prepare('INSERT INTO brain_notes (at, trigger, facts, plan, applied, text) VALUES (?, ?, ?, ?, ?, ?)').bind(new Date().toISOString(), trigger, JSON.stringify(facts), JSON.stringify(plan), JSON.stringify(applied), text).run();
+    if (env.DISCORD_BOT_TOKEN && env.DISCORD_CHANNEL_ID) await fetch(`https://discord.com/api/v10/channels/${env.DISCORD_CHANNEL_ID}/messages`, {
+      method: 'POST', headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ content: text, allowed_mentions: { users: ids } }),
+    }).catch(() => null);
+  }
+  return { plan, applied, text, facts };
 }
 
 /** Watchdog (watchdog.ts): today's facts and what is wrong. `post` = tag Benz and Max when something is (or always, for a test). */
@@ -354,7 +415,8 @@ async function loadBrief(env: Env) {
   // What the test ads really sold, per picture task and caption hook (worker/realLessons.ts): orders the task list too.
   const lessons = await loadLessons(env.DB, TASK_LABEL, studio.HOOKS, be).catch(() => null);
   const want = Math.max(0, (b as any).images_now ?? 0);
-  const tasks = planTasks({ free: want, ...ti, results: lessons?.images ?? [], explore: products.map((p) => ({ code: p.code, promo: p.promo ?? '' })), promos: new Map(products.map((p) => [lc(p.code), p.promo ?? ''] as [string, string]).filter(([, v]) => v)) });
+  const choice = await brain.loadBrainChoice(env.DB);
+  const tasks = planTasks({ free: want, ...ti, results: lessons?.images ?? [], explore: brain.applyFocus(products, choice.focus, choice.avoid).map((p) => ({ code: p.code, promo: p.promo ?? '' })), promos: new Map(products.map((p) => [lc(p.code), p.promo ?? ''] as [string, string]).filter(([, v]) => v)) });
   return { ...b, month: goal?.month ?? null, products: rows, tasks, lessons, task_labels: TASK_LABEL, variables: VARIABLES.map((v) => ({ key: v.key, label: v.label })), voice: await studio.customerVoice(env.DB).catch(() => '') };
 }
 
@@ -576,6 +638,8 @@ async function rulesRun(env: Env, morning: boolean, trigger: string): Promise<vo
   await runAutomation(env, meta, { trigger })
     // Monday morning: ask whether the shop-wide daily cap may grow (goal.ts).
     .then(() => (morning && day === 1 ? scaleCheck(env).catch((err) => console.error('scale', err)) : null))
+    // Monday: the central brain reads the week and adjusts within its bounds (brain.ts).
+    .then(() => (morning && day === 1 && aiEnabled(env) ? runBrain(env, 'schedule').catch((err) => console.error('brain', err)) : null))
     // Monday and Thursday morning: อูนิ's new-post ideas for Max (postIdeas.ts).
     .then(() => (morning && (day === 1 || day === 4) ? sendPostIdeas(env).catch((err) => console.error('ideas', err)) : null))
     // Monday and Thursday: อูนิ's fixes for Meta's Business AI, each with approve / reject buttons (botKb.ts).
@@ -1283,6 +1347,12 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     let text = '';
     try { text = String(JSON.parse(r?.detail ?? '{}').text ?? ''); } catch { /* none */ }
     return json({ posted: await announceNewPost(env, Number(m[1]), text) });
+  }
+  // The central brain: notes for /brain; run now (owners; ?dry=1 = analyse only, nothing saved or posted).
+  if (path === '/api/brain' && method === 'GET') return json({ notes: (await env.DB.prepare('SELECT id, at, trigger, plan, applied, text FROM brain_notes ORDER BY at DESC LIMIT 20').all()).results, choice: await brain.loadBrainChoice(env.DB), bounds: brain.BOUNDS });
+  if (path === '/api/brain/run' && method === 'POST') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    return json(await runBrain(env, `manual:${user}`, { dry: url.searchParams.get('dry') === '1' }).catch((err) => { throw new BadRequest(err?.message ?? String(err)); }));
   }
   // The team's notes to the bot (teamInbox.ts): list; read Discord now (owners); switch one off.
   if (path === '/api/team-notes' && method === 'GET') return json({ notes: (await env.DB.prepare('SELECT * FROM team_notes ORDER BY at DESC LIMIT 50').all()).results });

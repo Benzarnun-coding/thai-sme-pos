@@ -17,6 +17,7 @@ const PAGES = [
   ['/studio', 'วัตถุดิบ'],
   ['/studio/train', 'ห้องฝึก'],
   ['/studio/sets', 'ห้องจับคู่'],
+  ['/brain', 'สมองกลาง'],
 ] as const;
 
 export type SitePath = (typeof PAGES)[number][0];
