@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planCardCorrections, type Card } from './billCards.ts';
+import { CARD_REASON, lessOtherCorrections, planCardCorrections, type Card } from './billCards.ts';
 
 // Bangkok 09:xx on 26 Oct = 02:xx UTC.
 const card = (min: number, campaign: string | null, lastSale: string | null): Card => ({ psid: `p${min}`, at: `2026-10-26T02:${String(min).padStart(2, '0')}:00.000Z`, campaign_id: campaign, last_sale: lastSale });
@@ -25,4 +25,20 @@ test('weekday cards (our sale the same day) and hours where Meta matches us take
 test('a card whose campaign has no Meta purchase left that hour goes to unknown', () => {
   const p = planCardCorrections('2026-10-26', [card(1, 'c9', SAT), card(2, 'c1', SAT)], [{ campaign_id: 'c1', hour: '09:00', purchases: 2, value: 800 }], []);
   assert.deepEqual(p.rows.map((r) => [r.campaign_id, r.purchases]).sort(), [['', 1], ['c1', 1]]);
+});
+
+test('a correction made for another reason is taken off before the cards are planned, so it is not subtracted twice', () => {
+  // 10:00: one sale on c1 tagged 90,000 too high (already corrected by hand); one real bill card on c2.
+  const meta = [{ campaign_id: 'c1', hour: '10:00', purchases: 2, value: 91200 }, { campaign_id: 'c2', hour: '10:00', purchases: 2, value: 1200 }];
+  const adj = [
+    { date: '2026-10-26', campaign_id: 'c1', hour: '10:00', purchases: 0, value: 90000, reason: 'ยอดลงผิด' },
+    { date: '2026-10-26', campaign_id: 'c2', hour: '10:00', purchases: 1, value: 600, reason: CARD_REASON }, // its own earlier rows don't count
+    { date: '2026-10-25', campaign_id: 'c1', hour: '10:00', purchases: 0, value: 500, reason: 'วันอื่น' },
+  ];
+  const fixed = lessOtherCorrections('2026-10-26', meta, adj);
+  assert.deepEqual(fixed, [{ campaign_id: 'c1', hour: '10:00', purchases: 2, value: 1200 }, { campaign_id: 'c2', hour: '10:00', purchases: 2, value: 1200 }]);
+  const tenAm: Card = { psid: 'x', at: '2026-10-26T03:05:00.000Z', campaign_id: 'c2', last_sale: SAT };
+  const ours = [{ hour: '10:00', purchases: 3, value: 1800 }];
+  assert.equal(planCardCorrections('2026-10-26', [tenAm], fixed, ours).value, 600);
+  assert.equal(planCardCorrections('2026-10-26', [tenAm], meta, ours).value, 90600); // what it did before
 });

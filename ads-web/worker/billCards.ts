@@ -5,7 +5,7 @@
 // here (meta_adjustments, which costing, crediting and the rules on not-yet-uploaded days read). Never more than
 // Meta's own excess for the hour. Ships off: meta_capi key `card_correction` = 'on' (owner) writes; otherwise dry run.
 
-import type { Adjustment } from './metaAdjust.ts';
+import { loadAdjustments, subtractAdjustments, type Adjustment } from './metaAdjust.ts';
 import type { HourCount } from './hourCheck.ts';
 import { oursFor } from './hourCheck.ts';
 
@@ -61,7 +61,17 @@ export async function cardCorrections(db: D1Database, date: string): Promise<Car
       FROM chat_messages c WHERE c.from_page = 1 AND c.sender_app = ? AND c.attachments = 'template' AND c.at >= ? AND c.at < ? ORDER BY c.at`).bind(PAGE365_APP, from, to),
     db.prepare('SELECT campaign_id, hour, purchases, value FROM conversion_hours WHERE date = ?').bind(date),
   ]);
-  return planCardCorrections(date, cards.results as Card[], meta.results as CampaignHour[], await oursFor(db, date));
+  return planCardCorrections(date, cards.results as Card[], lessOtherCorrections(date, meta.results as CampaignHour[], await loadAdjustments(db, [date])), await oursFor(db, date));
+}
+
+/**
+ * Pure: Meta's hours less the corrections already made for another reason (e.g. one sale tagged with a wrong
+ * amount, 30 Nov: +90,348 on one campaign at 10:00). Without this the hour's whole excess value would be read
+ * as bill cards and taken off a second time, from other campaigns.
+ */
+export function lessOtherCorrections(date: string, meta: CampaignHour[], adj: Adjustment[]): CampaignHour[] {
+  const other = adj.filter((a) => a.date === date && a.reason !== CARD_REASON);
+  return subtractAdjustments(meta.map((r) => ({ ...r, date })), other, 'value').map(({ date: _d, ...r }) => r);
 }
 
 export async function cardCorrectionOn(db: D1Database): Promise<boolean> {
