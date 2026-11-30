@@ -34,7 +34,7 @@ export async function saveStudioAds(db: D1Database, patch: Partial<StudioAds>): 
   const next: StudioAds = {
     budget: Math.min(500, Math.max(50, Number(patch.budget ?? cur.budget) || 100)),
     days: Math.min(30, Math.max(3, Number(patch.days ?? cur.days) || 14)),
-    max_active: Math.min(30, Math.max(1, Number(patch.max_active ?? cur.max_active) || MAX_ACTIVE)),
+    max_active: Math.min(100, Math.max(1, Number(patch.max_active ?? cur.max_active) || MAX_ACTIVE)),
     review: (['off', 'dry', 'on'] as const).includes(patch.review as ReviewMode) ? (patch.review as ReviewMode) : cur.review,
   };
   await db.prepare(`INSERT INTO settings (key, value) VALUES ('studio_ads', ?1) ON CONFLICT (key) DO UPDATE SET value = excluded.value`).bind(JSON.stringify(next)).run();

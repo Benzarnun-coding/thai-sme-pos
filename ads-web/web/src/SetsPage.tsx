@@ -33,7 +33,7 @@ function GrokAds({ rows, cfg, onRun, onSave, rejects = [], external = [] }: { ro
         <div className="row small" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'end' }}>
           <label>งบชุดใหม่ บาท/วัน<input type="number" min={50} max={500} value={edit.budget} onChange={(e) => setEdit({ ...edit, budget: Number(e.target.value) })} /></label>
           <label>จำนวนวัน<input type="number" min={3} max={30} value={edit.days} onChange={(e) => setEdit({ ...edit, days: Number(e.target.value) })} /></label>
-          <label>ช่องทดสอบ (นับเฉพาะที่ยังอยู่กลุ่มทดลอง)<input type="number" min={1} max={30} value={edit.max_active} onChange={(e) => setEdit({ ...edit, max_active: Number(e.target.value) })} /></label>
+          <label>ช่องทดสอบ (นับเฉพาะที่ยังอยู่กลุ่มทดลอง)<input type="number" min={1} max={100} value={edit.max_active} onChange={(e) => setEdit({ ...edit, max_active: Number(e.target.value) })} /></label>
           <label>ตรวจแอดที่ยิงอยู่ทุก 3 ชม.<select value={edit.review} onChange={(e) => setEdit({ ...edit, review: e.target.value as GrokCfg['review'] })}>
             <option value="off">ปิด</option><option value="dry">แสดงอย่างเดียว (ยังไม่แตะ Meta)</option><option value="on">ทำจริง</option></select></label>
           <button className="small" onClick={() => onSave(edit)}>บันทึก</button>
