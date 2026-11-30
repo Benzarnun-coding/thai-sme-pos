@@ -46,6 +46,7 @@ export function OrderNotesPage() {
       <AutoSwitch />
       <CleanupSwitch />
       <CorrectionSwitch />
+      <AutoSendSwitch />
       <CaseForwardSwitch />
       <NoteMisses refresh={tick} />
       <OrderNotesList date={date} dayLabel={date === todayBkk() ? 'วันนี้' : thaiDay(date)} refresh={tick} live={date === todayBkk()} />
@@ -595,5 +596,35 @@ export function OrderNotesList({ date, dayLabel, refresh = 0, live = false }: { 
       )}
       {filling && <FillModal note={filling} onClose={() => setFilling(null)} onDone={() => { setFilling(null); setAgain((x) => x + 1); }} />}
     </section>
+  );
+}
+
+/** Bills sent to the customer by themselves (worker/autoSend.ts): dry run until an owner switches it on. */
+function AutoSendSwitch() {
+  const { toast } = useUi();
+  const [st, setSt] = useState<{ mode: 'on' | 'dry'; wait_min: number; dry: { no: number; total: number; items: number; would_at: string }[] } | null>(null);
+  const [open, setOpen] = useState(false);
+  const load = () => fetch('/api/order-notes/auto-send').then((r) => r.json()).then(setSt).catch(() => {});
+  useEffect(() => { load(); }, []);
+  async function flip() {
+    const on = st?.mode !== 'on';
+    if (on && !confirm('เปิดส่งบิลเอง? บิลที่ไม่มีอะไรต้องเช็กจะถูกส่งให้ลูกค้าเองหลังรอ 30 นาที')) return;
+    const r = await fetch('/api/order-notes/auto-send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: on ? 'on' : 'dry' }) });
+    const j = await r.json();
+    if (!r.ok) { toast(j.error ?? 'เปลี่ยนไม่ได้', 'bad'); return; }
+    toast(on ? 'เปิดส่งบิลเองแล้ว' : 'กลับเป็นทดลอง (ไม่ส่งจริง)', 'ok'); load();
+  }
+  if (!st) return null;
+  return (
+    <div className={`banner ${st.mode === 'on' ? 'info' : ''}`}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+        <span><b>ส่งบิลเอง: {st.mode === 'on' ? 'เปิด' : 'ทดลอง (ยังไม่ส่งจริง)'}</b> — เฉพาะบิลที่ระบบใส่แล้วไม่มีอะไรต้องเช็ก · รอ {st.wait_min} นาทีให้แอดมินแก้ได้ก่อน · ส่งเมื่อยังเป็นร่าง ของและยอดไม่เปลี่ยน มีเบอร์และรหัสไปรษณีย์ · ทดลองแล้ว {st.dry.length} ใบที่จะส่ง</span>
+        <span style={{ display: 'flex', gap: 6 }}>
+          {st.dry.length > 0 && <button className="ghost small" onClick={() => setOpen(!open)}>{open ? 'ซ่อน' : 'ดูบิลที่จะส่ง'}</button>}
+          <button className="ghost small" onClick={flip}>{st.mode === 'on' ? 'ปิด (กลับเป็นทดลอง)' : 'เปิดส่งจริง'}</button>
+        </span>
+      </div>
+      {open && <ul className="small">{st.dry.map((d) => <li key={d.no}>#{d.no} · {d.items} ชิ้น · {baht(d.total)} · {when(d.would_at)}</li>)}</ul>}
+    </div>
   );
 }

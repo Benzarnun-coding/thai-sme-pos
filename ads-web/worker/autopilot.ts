@@ -4,17 +4,18 @@
 //   dup   — a winner at the per-campaign cap is copied (copyWinner), one per 10-minute morning tick / 3-hourly sweep
 //   cap   — the Monday cap check raises max_total_daily_budget by goal.scale_pct when real 7-day MER ≥ scale_mer
 //   botkb — answer-bank fixes for Meta's Business AI are approved (and written to the live Google Doc)
+//   stage — a NEW campaign nobody gave a stage gets 'experiment', so the rules look after it (stageNew)
 // Pauses and moves to retest already follow the rules without asking (since 2026-11-12). Unchanged limits: the
 // total/day cap (only grows through `cap`), 3,200 per campaign, 15 test slots, and the kill switch, which stops
 // grok / dup / cap. Each switch is on the Settings page (owners).
 
-export interface Autopilot { grok: boolean; dup: boolean; cap: boolean; botkb: boolean }
-export const AUTOPILOT_OFF: Autopilot = { grok: false, dup: false, cap: false, botkb: false };
+export interface Autopilot { grok: boolean; dup: boolean; cap: boolean; botkb: boolean; stage: boolean }
+export const AUTOPILOT_OFF: Autopilot = { grok: false, dup: false, cap: false, botkb: false, stage: false };
 /** Who decided, in the proposal rows, audit and Discord. */
 export const AUTO_WHO = 'ออโต้ (autopilot)';
 
 export function cleanAutopilot(x: any): Autopilot {
-  return { grok: x?.grok === true, dup: x?.dup === true, cap: x?.cap === true, botkb: x?.botkb === true };
+  return { grok: x?.grok === true, dup: x?.dup === true, cap: x?.cap === true, botkb: x?.botkb === true, stage: x?.stage === true };
 }
 
 export async function loadAutopilot(db: D1Database): Promise<Autopilot> {
@@ -37,4 +38,23 @@ export async function nextDup(db: D1Database, now = new Date()): Promise<{ id: s
 /** The oldest "(Grok)" ad proposal nobody has decided. */
 export async function nextGrok(db: D1Database): Promise<{ set_id: number } | null> {
   return db.prepare(`SELECT set_id FROM grok_ads WHERE status = 'proposed' ORDER BY announced_at, set_id LIMIT 1`).first<{ set_id: number }>();
+}
+
+/**
+ * Campaigns that need a stage: running, with no stage row (or a row without a stage in 'stage' mode), and not in the
+ * list of campaigns that were already unstaged when the switch was first used (`autopilot_stage_known`): those were
+ * left out on purpose. The first call only writes that list. Returns the campaigns to put into 'experiment'.
+ */
+export async function stageNew(db: D1Database, entities: { id: string; name: string; level: string; status: string }[]): Promise<{ campaign_id: string; name: string }[]> {
+  const live = entities.filter((e) => e.level === 'campaign' && e.status === 'ACTIVE');
+  const { results } = await db.prepare(`SELECT campaign_id, stage_id, mode FROM campaigns`).all<{ campaign_id: string; stage_id: string | null; mode: string }>();
+  const rows = new Map(results.map((r) => [r.campaign_id, r]));
+  const unstaged = live.filter((e) => { const r = rows.get(e.id); return !r || (!r.stage_id && r.mode === 'stage'); });
+  const known = await db.prepare(`SELECT value FROM settings WHERE key = 'autopilot_stage_known'`).first<{ value: string }>();
+  if (!known) {
+    await db.prepare(`INSERT INTO settings (key, value) VALUES ('autopilot_stage_known', ?)`).bind(JSON.stringify(unstaged.map((e) => e.id))).run();
+    return [];
+  }
+  const skip = new Set<string>(JSON.parse(known.value));
+  return unstaged.filter((e) => !skip.has(e.id)).map((e) => ({ campaign_id: e.id, name: e.name }));
 }

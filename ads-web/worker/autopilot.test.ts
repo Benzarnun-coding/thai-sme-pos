@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AUTOPILOT_OFF, cleanAutopilot, loadAutopilot, nextDup, nextGrok, saveAutopilot } from './autopilot.ts';
+import { AUTOPILOT_OFF, cleanAutopilot, loadAutopilot, nextDup, nextGrok, saveAutopilot, stageNew } from './autopilot.ts';
 import { sqliteD1 } from './sqliteD1.ts';
 
 const schema = `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -10,10 +10,10 @@ CREATE TABLE grok_ads (set_id INTEGER PRIMARY KEY, status TEXT, announced_at TEX
 test('autopilot: off unless switched on, only true counts, a patch keeps the other switches', async () => {
   const { d1 } = sqliteD1(schema);
   assert.deepEqual(await loadAutopilot(d1), AUTOPILOT_OFF);
-  assert.deepEqual(cleanAutopilot({ grok: 'yes', dup: 1, cap: true }), { grok: false, dup: false, cap: true, botkb: false });
-  await saveAutopilot(d1, { grok: true, dup: true, cap: true, botkb: true });
-  assert.deepEqual(await saveAutopilot(d1, { cap: false }), { grok: true, dup: true, cap: false, botkb: true });
-  assert.deepEqual(await loadAutopilot(d1), { grok: true, dup: true, cap: false, botkb: true });
+  assert.deepEqual(cleanAutopilot({ grok: 'yes', dup: 1, cap: true }), { grok: false, dup: false, cap: true, botkb: false, stage: false });
+  await saveAutopilot(d1, { grok: true, dup: true, cap: true, botkb: true, stage: true });
+  assert.deepEqual(await saveAutopilot(d1, { cap: false }), { grok: true, dup: true, cap: false, botkb: true, stage: true });
+  assert.deepEqual(await loadAutopilot(d1), { grok: true, dup: true, cap: false, botkb: true, stage: true });
 });
 
 test('autopilot: the oldest open copy question of the last day, the oldest open (Grok) proposal', async () => {
@@ -28,4 +28,14 @@ test('autopilot: the oldest open copy question of the last day, the oldest open 
     INSERT INTO grok_ads VALUES (7, 'running', '2026-11-29T00:00:00Z'), (9, 'proposed', '2026-11-30T05:00:00Z'), (8, 'proposed', '2026-11-30T06:00:00Z');`);
   assert.equal((await nextDup(d1, now))?.id, 'a');
   assert.equal((await nextGrok(d1))?.set_id, 9);
+});
+
+test('stage new campaigns: the first call only remembers today\'s unstaged ones; later new ones go to experiment', async () => {
+  const { d1, raw } = sqliteD1(schema + `CREATE TABLE campaigns (campaign_id TEXT PRIMARY KEY, section_id TEXT, stage_id TEXT, stage_since TEXT, mode TEXT NOT NULL DEFAULT 'stage', rules TEXT, updated_at TEXT NOT NULL);`);
+  raw.exec(`INSERT INTO campaigns (campaign_id, stage_id, mode, updated_at) VALUES ('staged', 'winning', 'stage', 'x'), ('off', NULL, 'off', 'x'), ('pinned', NULL, 'stage', 'x');`);
+  const c = (id: string, status = 'ACTIVE') => ({ id, name: `แคม ${id}`, level: 'campaign', status });
+  const before = [c('staged'), c('off'), c('pinned'), c('old')];
+  assert.deepEqual(await stageNew(d1, before), []);
+  const after = [...before, c('new'), c('paused', 'PAUSED'), { ...c('adset'), level: 'adset' }];
+  assert.deepEqual(await stageNew(d1, after), [{ campaign_id: 'new', name: 'แคม new' }]);
 });

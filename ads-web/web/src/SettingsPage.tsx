@@ -430,7 +430,7 @@ function OpenAiKeyCard() {
 /** Autopilot (worker/autopilot.ts): which Discord questions the system answers itself. */
 function AutopilotCard() {
   const { toast } = useUi();
-  type Ap = { grok: boolean; dup: boolean; cap: boolean; botkb: boolean };
+  type Ap = { grok: boolean; dup: boolean; cap: boolean; botkb: boolean; stage: boolean };
   const [ap, setAp] = useState<Ap | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => { fetch('/api/autopilot').then((r) => r.json()).then(setAp).catch(() => setAp(null)); }, []);
@@ -447,6 +447,7 @@ function AutopilotCard() {
     ['grok', 'เปิดแอดทดสอบ (Grok) เอง', 'ไม่รอกด ✅ · ชั่วโมงละ 1 แอด · งบตามห้องจับคู่ · ไม่เกินช่องทดลองที่ตั้งไว้'],
     ['dup', 'คัดลอกแคมที่ชนะเอง', 'แคม winning ที่งบชนเพดานต่อแคมและ ROAS ≥ 1.5× คุ้มทุน · ครั้งละ 1 แคม'],
     ['cap', 'ขยายเพดานงบรวมเอง', 'ทุกวันจันทร์ ถ้า MER จริง 7 วัน ≥ เกณฑ์ในเป้า → +% ตามเป้า'],
+    ['stage', 'ใส่กลุ่มทดลองให้แคมใหม่เอง', 'แคมที่เปิดใหม่และยังไม่มีกลุ่ม → กลุ่มทดลอง (experiment) ให้กฎดูแล · แคมที่ไม่มีกลุ่มอยู่ก่อนเปิดสวิตช์นี้ ไม่ถูกแตะ'],
     ['botkb', 'คลังคำตอบบอทอนุมัติเอง', 'คำตอบใหม่ที่ AI เสนอ (จันทร์/พฤหัส) เข้าคลังและ Google Doc ของบอทเลย'],
   ];
   return (

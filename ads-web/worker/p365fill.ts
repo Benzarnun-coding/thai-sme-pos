@@ -342,7 +342,9 @@ export async function planFill(env: FillEnv, note: { psid: string; at: string; t
     if (read.cancelled) warnings.push(CANCEL_HINT);
     // A size the customer asked for that isn't made (29/31/33…): the admin's nearest made size is right (Benz 20 Oct).
     // …and only a real difference stops it: the reader's own "ตรงกับที่ลูกค้าขอ" used to (33 bills, 2–16 Nov).
-    if (sizeStop(read.size_mismatch ?? '', read.customer_sizes, lines.flatMap((l) => Array(l.qty).fill(l.size)), made)) problems.push(`ไซส์ไม่ตรงกับที่ลูกค้าขอ: ${(read.size_mismatch ?? '').trim()}`);
+    // A warning, not a stop (Benz 2026-11-30): of 52 bills stopped for it 17–30 Nov the admins kept the note's size on
+    // 46. The bill is filled from the note and a person is asked to check; a warned bill is never sent by itself.
+    if (sizeStop(read.size_mismatch ?? '', read.customer_sizes, lines.flatMap((l) => Array(l.qty).fill(l.size)), made)) warnings.push(`ไซส์ไม่ตรงกับที่ลูกค้าขอ: ${(read.size_mismatch ?? '').trim()} — ใส่ตามสรุปแล้ว ช่วยเช็กกับลูกค้า`);
     if (!address) {
       if (read.problems.length) warnings.push(...read.problems.map((p) => `ที่อยู่: ${p}`));
       // A doubt alone (a name, a house number) doesn't keep the address off the bill: whatever is complete

@@ -4,6 +4,7 @@
 // name, the bill number and the reasons, for a person. The bill stays a draft: an admin still opens it in
 // Page365 and presses "ส่งบิล". Switch: meta_capi key auto_fill (on/off), on the settings page.
 
+import { autoSendStep, queueSend } from './autoSend.ts';
 import { askTambon } from './tambonAsk.ts';
 import { audit } from './db.ts';
 import { DISCORD_PERSONA } from '../../ads-engine/src/notify.ts';
@@ -226,6 +227,8 @@ export async function autoFillNote(env: AutoEnv, note: StoredNote, opts: { force
       const r = await applyFill(env, note, { plan, address: plan.address, allowWarnings: true });
       await markFill(env.DB, note.mid, { by: 'auto', order_no: r.order.no, error: null });
       if (plan.warnings.length) await tell(env, note, r.order, name, plan.warnings, true);
+      // Nothing to check: the bill is sent to the customer by itself after a wait (autoSend.ts; dry run until switched on).
+      else await queueSend(env.DB, r.order).catch((err) => console.error('queue send', err));
       // Counted, so the share of bills a person is asked to check can be measured (the Discord post leaves no row).
       if (plan.warnings.length) await audit(env.DB, 'อัตโนมัติ', 'fill.check', String(r.order.no), { warnings: plan.warnings.map((w) => w.slice(0, 80)) }).catch(() => null);
       // No ตำบล on the bill: the customer is asked in the chat (dry run until Benz switches it on; tambonAsk.ts).
@@ -285,6 +288,7 @@ export async function sweepNotes(env: AutoEnv, opts: { force?: boolean } = {}): 
   const last = await env.DB.prepare("SELECT value FROM meta_capi WHERE key = 'fill_sweep_at'").first<{ value: string }>().catch(() => null);
   if (!opts.force && last && Date.now() - Date.parse(last.value) < 5 * 60_000) return null;
   await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES ('fill_sweep_at', ?)").bind(new Date().toISOString()).run();
+  await autoSendStep(env).catch((err) => console.error('auto send', err));
   const from = new Date(Math.max(Date.now() - 86_400_000, Date.parse(SWEEP_FROM))).toISOString();
   const to = new Date(Date.now() - 3 * 60_000).toISOString();
   // Notes the parser missed when they came in ("โอน349kb … 2ตัว", 15 Oct) are read again from the stored chat

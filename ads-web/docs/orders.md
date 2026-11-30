@@ -83,3 +83,19 @@ Facebook order lines of D01-PK-NV, D02-PK-MD, 0091-PK-NV, 0092-PK-MD (any size, 
 
 ## PP- also for 501/1–3 (idea #40, Moss)
 `PIA_BILL_SKUS` (bill name) and `PIA_FB_MODELS` (order sheets + stock cut) now hold seven models: the four above plus 5011-PK-MD, 5012-PK-NV, 5013-PK-BL (501/1, 501/2, 501/3). Same rule: in พี่เปีย's stock → PP-1234 and the "พี่เปีย" sheet; out of stock → PK-1234 and the PK sheet.
+
+## The bill goes out by itself (Benz 2026-11-30, December full loop; `worker/autoSend.ts`, ships as a dry run)
+
+Before: the system filled the draft and an admin pressed Page365's save-and-send. Measured on notes since 17 Nov
+(`fill_audit`): 2,055 filled bills ended as filled, 48 (2.3%) were changed by an admin (31 items, 8 size, 5 payment).
+So only a CLEAN fill is queued (no warning at all; corrections and warned bills never): `auto_send_q:<no>` in
+`meta_capi`. After `WAIT_MIN` (30) minutes the sweep (`sweepNotes`, every 5 min on webhook deliveries, and the
+3-hourly cron) reads the bill again (`holdReason`): still a draft, same item count and total as filled, a 9–10 digit
+phone and a 5-digit postcode — else it is left for a person. Switch `meta_capi` `auto_send` = `on` → `PUT
+orders/{id}/advance.json` (the web app's save-and-send) and a read-back (audit `bill.sent` / `bill.send_failed`);
+anything else = dry run, recorded as `auto_send_dry:<no>` and listed on the Log tab card "ส่งบิลเอง" (owners switch).
+The advance request body was never seen from the app; the first live send is the test of it.
+
+**Size mismatch is a warning now (same day):** of 52 bills stopped for "ไซส์ไม่ตรงกับที่ลูกค้าขอ" 17–30 Nov, admins
+kept the note's size on 46. The bill is filled from the note and a person is asked to check; being warned, it is never
+sent by itself. The other stop reasons stay (หารุ่นไม่เจอ and ยอดไม่เข้ากับสินค้า were changed by admins more often than kept).

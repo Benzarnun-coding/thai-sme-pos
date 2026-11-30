@@ -71,6 +71,7 @@ import { adjustmentDays, seedFromSent } from './metaAdjust.ts';
 import { buildEnabled, checkBuilds, listRequests, modalValues, postPicker, registerCommand, requestInteraction, syncTitles } from './featureRequests.ts';
 import * as imageAi from './openaiImage.ts';
 import * as autopilot from './autopilot.ts';
+import { autoSendMode, dryList as autoSendDry, WAIT_MIN as AUTO_SEND_WAIT } from './autoSend.ts';
 import { pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
 import { BadRequest, validateWebCost, validateCampaignSetting, validateSection, validateSettings, validateStage } from './validate.ts';
 
@@ -305,7 +306,16 @@ async function studioCron(env: Env, limit = 2): Promise<void> {
   await autoGrok(env).catch(async (err) => { await audit(env.DB, 'autopilot', 'grokad.auto.error', 'grok_ads', { error: String(err?.message ?? err) }); });
   // New "(Grok)" campaigns (ours and hand-made) into the "experiment" stage: the scale up / down rules take them from here.
   // Campaigns a rule (or a person) switched off free their test slot.
-  const stopped = await metaFor(env).listEntities().then((e) => grokAds.syncStopped(env.DB, e as any)).catch((err) => { console.error('grok stopped', err); return []; });
+  const ents = await metaFor(env).listEntities().catch((err) => { console.error('entities', err); return null; });
+  const stopped = ents ? await grokAds.syncStopped(env.DB, ents as any).catch((err) => { console.error('grok stopped', err); return []; }) : [];
+  // Autopilot: a new campaign nobody staged goes into 'experiment' so the rules look after it (autopilot.ts).
+  if (ents && (await autopilot.loadAutopilot(env.DB)).stage) {
+    const fresh = await autopilot.stageNew(env.DB, ents as any).catch((err) => { console.error('auto stage', err); return []; });
+    if (fresh.length) {
+      await applyMoves(env.DB, fresh.map((c) => ({ ...c, from: null, to: 'experiment' })), new Date().toISOString());
+      if (env.DISCORD_WEBHOOK_URL) await pushDiscord(`🤖 **ใส่กลุ่มทดลองให้แคมใหม่ (ออโต้)** ${fresh.map((c) => `"${c.name}"`).join(', ')} — กฎจะดูแลงบต่อ · ไม่อยากให้กฎแตะ ตั้ง "ไม่ใช้กฎ" ที่หน้ากฎ`.slice(0, 1900), env.DISCORD_WEBHOOK_URL).catch(() => false);
+    }
+  }
   if (stopped.length) await audit(env.DB, 'ai', 'grokad.stopped', 'grok_ads', { sets: stopped });
   const staged = await grokAds.stageGrok(env.DB).catch((err) => { console.error('grok stage', err); return []; });
   if (staged.length) await audit(env.DB, 'ai', 'grokad.staged', 'campaigns', staged);
@@ -1155,6 +1165,15 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   if (path === '/api/studio/image-prompt' && method === 'GET') return json(await studio.learnedImagePrompt(env, url.searchParams.get('code') ?? '', Number(url.searchParams.get('style_id'))));
   // The site makes the picture itself (OpenAI); off without OPENAI_API_KEY, capped per day.
   if (path === '/api/studio/image-ai' && method === 'GET') return json(await imageAi.imageAiStatus(await imageAi.withOpenAiKey(env)));
+  // Bills sent to the customer by themselves (worker/autoSend.ts): mode + the dry run's list; owners switch it.
+  if (path === '/api/order-notes/auto-send' && method === 'GET') return json({ mode: await autoSendMode(env.DB), wait_min: AUTO_SEND_WAIT, dry: await autoSendDry(env.DB) });
+  if (path === '/api/order-notes/auto-send' && method === 'POST') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    const on = (await body())?.mode === 'on';
+    await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES ('auto_send', ?)").bind(on ? 'on' : 'dry').run();
+    await audit(env.DB, user, 'auto_send.switch', 'meta_capi', { mode: on ? 'on' : 'dry' });
+    return json({ mode: on ? 'on' : 'dry' });
+  }
   // Autopilot switches (worker/autopilot.ts): who decides what Discord used to ask.
   if (path === '/api/autopilot' && method === 'GET') return json(await autopilot.loadAutopilot(env.DB));
   if (path === '/api/autopilot' && method === 'POST') {
