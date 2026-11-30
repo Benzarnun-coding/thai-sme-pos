@@ -235,7 +235,11 @@ export function pickColours(main: { code: string; name: string }, siblings: { co
 
 export function colourLine(cs: { colour: string }[]): string {
   const list = cs.map((c, i) => `สี${c.colour || '?'} (รูปที่ ${i + 1})`).join(', ');
-  return `ภาพนี้ต้องโชว์ ${cs.length} สีของรุ่นนี้เรียงกัน: ${list} — แต่ละตัวต้องเหมือนรูปจริงของสีนั้น (สีผ้า ทรง ตะเข็บ ป้าย) พร้อมชื่อสีกำกับใต้แต่ละตัว ลูกค้าต้องเห็นจากภาพเลยว่ามีกี่สี ราคาเดียวกันทุกสี (ข้อนี้ทับข้อความเรื่องสีเดียวในส่วนอื่นของ prompt)`;
+  // Benz 2026-11-30: the colours were right but every model stood the same way; the picture that sold showed the
+  // front, a turning step and the back (back pockets + leather label). Same three poses, one colour each.
+  const poses = ['หันหน้าตรง มือล้วงกระเป๋าหน้า', 'หมุนตัวเฉียง ก้าวขาไปข้างหน้า เห็นด้านข้าง', 'หันหลัง โชว์กระเป๋าหลังและป้ายหนังที่เอวชัด ๆ'];
+  const how = cs.map((c, i) => `ตัวที่ ${i + 1} สี${c.colour || '?'}: ${poses[i] ?? poses[0]}`).join(' · ');
+  return `ภาพนี้ต้องโชว์ ${cs.length} สีของรุ่นนี้เรียงกัน: ${list} — แต่ละตัวต้องเหมือนรูปจริงของสีนั้น (สีผ้า ทรง ตะเข็บ ป้าย) พร้อมชื่อสีกำกับใต้แต่ละตัว ลูกค้าต้องเห็นจากภาพเลยว่ามีกี่สี ราคาเดียวกันทุกสี (ข้อนี้ทับข้อความเรื่องสีเดียวในส่วนอื่นของ prompt)\nท่าทาง (สำคัญ ห้ามยืนท่าเดียวกันทุกตัว): ${how} · ครอปจากเอวลงถึงรองเท้า รองเท้าผ้าใบขาว`;
 }
 
 /** The product and up to two other colours of its model, each with its real photo. Falls back to the product alone. */

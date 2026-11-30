@@ -130,5 +130,6 @@ test('colours: the model\'s other colours go in too, the ones Max named first (�
   const set = await colourSet(d1, 'Ni9-1', photo);
   assert.deepEqual(set.map((x) => x.code), ['Ni9-1', 'Ni9-5', 'Ni9-3']); // กรม has no photo → next colour
   assert.match(colourLine(set), /3 สี.*สีดำ \(รูปที่ 1\), สีเทา \(รูปที่ 2\), สีน้ำตาล \(รูปที่ 3\)/);
+  assert.match(colourLine(set), /ตัวที่ 3 สีน้ำตาล: หันหลัง โชว์กระเป๋าหลัง/);
   assert.deepEqual(await colourSet(d1, 'TS-03X', photo), []);
 });
