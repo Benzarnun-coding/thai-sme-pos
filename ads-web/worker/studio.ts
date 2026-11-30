@@ -1,6 +1,7 @@
 // ห้องฝึก (docs/creative.md): materials the staff give the agents, caption generation with Claude, A/B judging.
 // Nothing here touches Meta, Page365 or customers; the only outside call is the Anthropic API.
 
+import { teamInstructions } from './teamInbox.ts';
 import { BadRequest } from './validate.ts';
 import { allowedImageUrl, imageType } from './catalog.ts';
 import type { ActiveAdPost } from '../../ads-engine/src/meta.ts';
@@ -262,13 +263,14 @@ export async function realImageLessons(db: D1Database): Promise<string> {
 
 /** Everything the caption agent is told, so a judge can see why a caption came out the way it did. */
 export async function captionPrompt(db: D1Database, product: StudioProduct, n: number, use?: Playbook): Promise<{ system: string; user: string; playbook_id: number | null }> {
-  const [playbook, examples, gold, proven, voice, real] = await Promise.all([use ?? currentPlaybook(db), listExamples(db), goldCaptions(db), provenPosts(db).catch(() => []), customerVoice(db).catch(() => ''), realCaptionLessons(db)]);
+  const [playbook, examples, gold, proven, voice, real, team] = await Promise.all([use ?? currentPlaybook(db), listExamples(db), goldCaptions(db), provenPosts(db).catch(() => []), customerVoice(db).catch(() => ''), realCaptionLessons(db), teamInstructions(db, 'caption')]);
   const liked = examples.filter((e) => e.liked).slice(0, 10), disliked = examples.filter((e) => !e.liked).slice(0, 10);
   const system = [
     'คุณเขียนแคปชันโพสต์ขายยีนส์ให้ร้าน PK Jeans (ขายผ่านแชท Facebook ลูกค้าไทย) ตามคู่มือและตัวอย่างด้านล่างอย่างเคร่งครัด',
     '## คู่มือ', playbook.text,
     proven.length ? `## แคปชันที่ยิงแอดจริงอยู่ตอนนี้และขายได้ดี (ROAS จากยอดแท็ก Meta 14 วัน)\n${proven.map((p) => `- [ROAS ${p.roas.toFixed(1)}] ${p.message.replace(/\n/g, ' / ').slice(0, 600)}`).join('\n')}` : '',
     real,
+    team,
     voice ? `## สิ่งที่ลูกค้าถามและเหตุผลที่ยังไม่ซื้อ (จากแชทจริง 3 วันล่าสุด)\nถ้าตอบข้อกังวลเหล่านี้ได้ด้วยข้อมูลสินค้าที่ให้มา ให้ตอบในแคปชัน ห้ามแต่งข้อมูลสินค้าเพื่อตอบ\n${voice}` : '',
     gold.length ? `## แคปชันที่ทีมอนุมัติแล้ว (เลียนแบบน้ำเสียงนี้)\n${gold.map((g) => `- [${g.hook}] ${g.text.replace(/\n/g, ' / ')}`).join('\n')}` : '',
     liked.length ? `## ตัวอย่างที่ทีมชอบ\n${liked.map((e) => `- "${e.text.replace(/\n/g, ' / ')}" — ชอบเพราะ: ${e.reason}`).join('\n')}` : '',
@@ -395,7 +397,9 @@ export async function imagePrompt(db: D1Database, code: string, styleId: number)
     adRules(garmentKind(product)),
     product.promo ? `ราคาบนภาพ (ตัวใหญ่ อ่านง่าย ตัวเลขเหลือง/ทองบนพื้นแดงหรือดำ ต้องตรงทุกตัวอักษร): "${product.promo}"` : 'ราคา: ใช้ราคาตามที่ร้านแจ้งเท่านั้น ถ้าไม่มีให้เว้นที่ไว้',
     'ไม่มีลายน้ำ ไม่มีโลโก้แบรนด์อื่น ห้ามอีโมจิไฟ 🔥',
-  ].join('\n');
+    // What the team said to the bot in Discord (teamInbox.ts), newest first.
+    await teamInstructions(db, 'image'),
+  ].filter(Boolean).join('\n');
 }
 
 // ---- judging ----

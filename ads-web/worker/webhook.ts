@@ -84,6 +84,11 @@ export async function receiveWebhook(req: Request, env: WebhookEnv, ctx: Executi
     .catch((err) => console.error('webhook store', err)));
   // Webhook deliveries are the clock for sending Page365 purchases to Meta (at most every 10 minutes; off by default)
   // and for the fill sweep (a note whose draft never opened or whose fill was cut short; at most every 5 minutes).
+  // …and for reading the team's replies to the bot in Discord (teamInbox.ts; at most every 5 minutes).
+  ctx.waitUntil(import('./teamInbox.ts').then(async ({ inboxStep }) => {
+    const { askClaude } = await import('./studio.ts');
+    await inboxStep(env as any, (system, content) => askClaude(env as any, system, content, 800, 'low'));
+  }).catch((err) => console.error('team inbox', err)));
   if (!notes.length) ctx.waitUntil(maybeSyncPurchases(env as any).catch((err) => console.error('capi', err)).then(() => sweepNotes(env as any))
     // Nothing to sweep: a few bills' accuracy check instead (fillAudit.ts, every 10 minutes at most).
     .then((r) => (r ? -1 : auditStep(env as any)))
