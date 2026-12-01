@@ -116,9 +116,10 @@ export async function shopContext(db: D1Database, at: string): Promise<{ frequen
 }
 
 /** The latest misses (and a few hits) as worked examples: what the chat ended with, what the AI wrote, what was right. */
-export async function lessons(db: D1Database, before: string, limit = 6): Promise<string> {
-  const miss = (await db.prepare(`SELECT s.mid, s.admin_text, s.ai_text, n.psid, n.at FROM note_shadow s JOIN order_notes n ON n.mid = s.mid WHERE s.all_ok = 0 AND s.note_at < ? ORDER BY s.done_at DESC LIMIT ?`).bind(before, limit).all<{ mid: string; admin_text: string; ai_text: string; psid: string; at: string }>()).results;
-  const hit = (await db.prepare(`SELECT s.admin_text, n.psid, n.at FROM note_shadow s JOIN order_notes n ON n.mid = s.mid WHERE s.all_ok = 1 AND s.note_at < ? ORDER BY s.done_at DESC LIMIT 2`).bind(before).all<{ admin_text: string; psid: string; at: string }>()).results;
+// Any other note's miss is a lesson (not only older ones: the backfill walks back in time, so "older" had none yet).
+export async function lessons(db: D1Database, notMid: string, limit = 6): Promise<string> {
+  const miss = (await db.prepare(`SELECT s.mid, s.admin_text, s.ai_text, n.psid, n.at FROM note_shadow s JOIN order_notes n ON n.mid = s.mid WHERE s.all_ok = 0 AND s.mid != ? ORDER BY s.done_at DESC LIMIT ?`).bind(notMid, limit).all<{ mid: string; admin_text: string; ai_text: string; psid: string; at: string }>()).results;
+  const hit = (await db.prepare(`SELECT s.admin_text, n.psid, n.at FROM note_shadow s JOIN order_notes n ON n.mid = s.mid WHERE s.all_ok = 1 AND s.mid != ? ORDER BY s.done_at DESC LIMIT 2`).bind(notMid).all<{ admin_text: string; psid: string; at: string }>()).results;
   const tail = async (psid: string, at: string) => chatText((await db.prepare('SELECT at, from_page, text, attachments FROM chat_messages WHERE psid = ? AND at < ? ORDER BY at DESC LIMIT 6').bind(psid, at).all<ChatLine>()).results.reverse());
   const out: string[] = [];
   for (const m of miss) out.push(`### ครั้งก่อนสรุปผิด\nแชทช่วงท้าย:\n${await tail(m.psid, m.at)}\nAI เขียน: ${m.ai_text.replace(/\n/g, ' / ') || '(ว่าง)'}\nที่ถูก (แอดมิน): ${m.admin_text.replace(/\n/g, ' / ')}`);
@@ -129,7 +130,7 @@ export async function lessons(db: D1Database, before: string, limit = 6): Promis
 export async function shadowOne(env: ShadowEnv, n: NoteRow, kind: 'live' | 'backfill', now = new Date(), shop?: { frequent: string[]; subs: string[] }): Promise<{ all_ok: boolean; ai: string }> {
   const ctx = await contextFor(env.DB, n);
   const sc = shop ?? await shopContext(env.DB, n.at);
-  const learned = await lessons(env.DB, n.at);
+  const learned = await lessons(env.DB, n.mid);
   const user = [
     learned ? `## เรียนจากครั้งก่อน\n${learned}` : '',
     `## แคมเปญที่ลูกค้ากดมา\n${ctx.campaign ?? '(ไม่ทราบ)'}`,
