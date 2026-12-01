@@ -117,3 +117,20 @@ test('a draft that holds the order is a sale; an empty draft, a voided or an exp
   assert.equal(countsAsSale({ stage: 'voided', total: 549, items: [{}] }), false);
   assert.equal(countsAsSale({ stage: 'expired', total: 549, items: [{}] }), false);
 });
+
+test('a bill deleted since the list was read (empty answer) is skipped, not an error', async () => {
+  const list = [bill(2, '2026-11-29T05:00:00Z'), bill(1, '2026-11-29T04:00:00Z')];
+  const deps: StepDeps = {
+    get: async <T>(path: string) => {
+      if (path.startsWith('orders.json')) return { orders: path.endsWith('page=1') ? list : [] } as T;
+      if (path.startsWith('products/')) return { variants: [{ id: 11, cost: 110 }] } as T;
+      if (path.includes('orders/2.json')) return null as T;
+      return { ...detail, id: 1, no: 35001, created_at: '2026-11-29T04:00:00Z' } as T;
+    },
+    storedHashes: async () => new Map(), lookupHashes: async () => new Map(),
+  };
+  let job = newJob('2026-11-29', true);
+  while (job.phase !== 'ready' && job.steps < 10) job = await step(job, deps, 10);
+  assert.equal(job.error, null);
+  assert.deepEqual(job.orders.map((o) => o.order_no), ['35001']);
+});

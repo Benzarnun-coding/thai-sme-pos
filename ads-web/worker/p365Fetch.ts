@@ -157,6 +157,8 @@ export async function step(job: FetchJob, deps: StepDeps, budget = STEP_BUDGET):
       used++;
       job.pending.shift();
       // A bill can move between steps; the stage is checked again on the full bill.
+      // A bill deleted since the list was read answers with no body (1 Dec: "reading 'stage'" stopped three steps).
+      if (!d) continue;
       if (!countsAsSale(d)) { job.excluded.push({ no: d.no, stage: d.stage === 'draft' ? 'draft (ว่าง)' : d.stage }); continue; }
       if (bkkDay(d.created_at) !== job.date) continue;
       if (!job.orders.some((o) => o.order_no === String(d.no))) job.orders.push(toUploaded(d));
