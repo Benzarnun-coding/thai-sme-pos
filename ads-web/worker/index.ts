@@ -55,7 +55,7 @@ import { dayNet, goalLastDay, goalStatus, monthDates, nextCap, type DayNet, type
 import { approvalsEnabled, blockedByKillSwitch, claimDup, editMessage, expireOld, idList, postToDeciders, recentlyAsked, postProposal, postUploadReminder, saveProposals, uploadReminderMessage, verifyDiscord, type Proposal } from './discord.ts';
 import { hourCheck, hourCheckText } from './hourCheck.ts';
 import { syncP365Costs } from './p365Costs.ts';
-import { AUTO_BY, compareDay, DRY_KEY, fetchOn, LIVE_KEY, loadJob, manualFileFor, newJob, p365Deps, saveJob, setFetchOn, step as fetchJobStep, uploadedBy, type FetchJob } from './p365Fetch.ts';
+import { AUTO_BY, compareDay, DRY_KEY, fetchAction, fetchOn, LIVE_KEY, loadJob, manualFileFor, newJob, p365Deps, saveJob, setFetchOn, step as fetchJobStep, uploadedBy, type FetchJob } from './p365Fetch.ts';
 import { applyCardCorrections, CARD_REASON, cardCorrectionOn, cardCorrections } from './billCards.ts';
 import { actualByCampaign, loadOrders, loadUploads, normaliseOrders, orderFees, recreditDates, saveOrders, type UploadedOrder } from './p365.ts';
 import { loadRepeat, repeatLine } from './repeatBuyers.ts';
@@ -2853,8 +2853,7 @@ async function fetchStep(env: Env, ctx: ExecutionContext, job: FetchJob): Promis
     // the rules use Meta's numbers for it rather than a wrong low count.
     const notes = await orderNotesOn(env.DB, job.date);
     job.result = { saved: false, why: `ออเดอร์น้อยผิดปกติ: ดึงได้ ${day.length} แต่แอดมินสรุปออเดอร์ในแชท ${notes} — ไม่บันทึก`, orders: day.length };
-    job.error = job.result.why;
-    job.steps = Math.max(job.steps, 20); // don't retry every tick today
+    await audit(env.DB, AUTO_BY, 'p365.fetch.refused', job.date, { fetched: day.length, notes, tries: job.tries ?? 1 }).catch(() => null);
   } else {
     await ingestOrders(env, ctx, job.orders, AUTO_BY);
     job.result = { saved: true, why: 'บันทึกแล้ว', orders: day.length };
@@ -2871,10 +2870,10 @@ async function orderNotesOn(db: D1Database, date: string): Promise<number> {
   const end = new Date(Date.parse(start) + 86_400_000).toISOString();
   return (await db.prepare('SELECT count(*) n FROM order_notes WHERE at >= ? AND at < ?').bind(start, end).first<{ n: number }>().catch(() => null))?.n ?? 0;
 }
-/** Fewer than 70% of the day's order notes (with at least 20 notes to judge by). */
+/** Fewer than 80% of the day's order notes (with at least 20 notes to judge by). */
 async function tooFewOrders(db: D1Database, date: string, fetched: number): Promise<boolean> {
   const notes = await orderNotesOn(db, date);
-  return notes >= 20 && fetched < notes * 0.7;
+  return notes >= 20 && fetched < notes * 0.8;
 }
 
 /** What the dashboard sees of a job (no orders, no PSIDs). */
@@ -2891,10 +2890,11 @@ async function morningFetch(env: Env, ctx: ExecutionContext): Promise<boolean> {
   if (!(await fetchOn(env.DB))) return false;
   const date = bkkDate(1);
   let job = await loadJob(env.DB, LIVE_KEY);
-  if (job?.date === date && job.phase === 'done') return false;
   if (manualFileFor(await uploadedBy(env.DB, date))) return false;
-  if (!job || job.date !== date) job = newJob(date, false);
-  if (job.error && job.steps >= 20) return false; // gave up for today: the 10:00 reminder asks เคน
+  const act = fetchAction(job, date, new Date());
+  if (act === 'skip') return false;
+  // 'retry': the last attempt wasn't saved or got stuck — the system reads the day again by itself (p365Fetch.fetchAction).
+  if (act === 'new' || act === 'retry' || !job) job = { ...newJob(date, false), tries: act === 'retry' ? (job?.tries ?? 1) + 1 : 1 };
   job.error = null;
   job = await fetchStep(env, ctx, job);
   await saveJob(env.DB, LIVE_KEY, job);

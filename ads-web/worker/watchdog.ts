@@ -26,6 +26,7 @@ const LABEL: Record<string, string> = {
   'studio.autosets.error': 'จับคู่ภาพกับแคปชันพัง',
   'bill.send_failed': 'ส่งบิลให้ลูกค้าไม่สำเร็จ',
   'campaign.copy.failed': 'คัดลอกแคมไม่สำเร็จ',
+  'p365.fetch.refused': 'ดึงออเดอร์ Page365 ได้น้อยผิดปกติ (ระบบไม่บันทึก และลองใหม่เอง)',
 };
 export const FAILURE_ACTIONS = Object.keys(LABEL);
 

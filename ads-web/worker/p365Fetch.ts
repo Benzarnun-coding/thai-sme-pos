@@ -52,6 +52,8 @@ export interface DetailOrder {
 export interface FetchedOrder extends UploadedOrder { psid?: string | null; name_hash?: string | null; variants?: { id: number; product_id: number; qty: number; cost: number | null }[] }
 
 export interface FetchJob {
+  /** which attempt of the day this is (1 = the first); see `fetchAction` */
+  tries?: number;
   date: string;
   dry: boolean;
   started_at: string;
@@ -303,4 +305,27 @@ export function p365Deps(env: { DB: D1Database }, get: StepDeps['get'], lookup: 
     },
     lookupHashes: lookup,
   };
+}
+
+// ---- the fetch repairs itself (Benz 2026-12-01: "มันต้องแก้ด้วยตัวเองได้") ----
+
+export const MAX_TRIES = 4;
+export const RETRY_AFTER_MIN = 45;
+
+/**
+ * What the morning tick does with yesterday's job. A day that ended without being saved (too few orders against the
+ * admins' notes, nothing found) or a job stuck on an error is started again from scratch 45 minutes later, up to 4
+ * attempts in the morning window — so a bad first read at 08:00 (1 Dec: 53 of 206) is redone by the system, not by a
+ * person uploading a file. After the last attempt the watchdog says the day is missing.
+ */
+export function fetchAction(job: Pick<FetchJob, 'date' | 'phase' | 'steps' | 'error' | 'result' | 'finished_at' | 'started_at' | 'tries'> | null, date: string, now: Date): 'new' | 'step' | 'retry' | 'skip' {
+  if (!job || job.date !== date) return 'new';
+  const tries = job.tries ?? 1;
+  const since = (iso: string | null | undefined) => (iso ? (now.getTime() - Date.parse(iso)) / 60_000 : Infinity);
+  if (job.phase === 'done') {
+    if (job.result?.saved) return 'skip';
+    return tries < MAX_TRIES && since(job.finished_at) >= RETRY_AFTER_MIN ? 'retry' : 'skip';
+  }
+  if (job.error && job.steps >= 20) return tries < MAX_TRIES && since(job.started_at) >= RETRY_AFTER_MIN ? 'retry' : 'skip';
+  return 'step';
 }

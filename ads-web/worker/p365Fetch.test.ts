@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compareDay, countsAsSale, manualFileFor, newJob, orderCost, sortPage, step, toUploaded, AUTO_BY, type DetailOrder, type ListOrder, type StepDeps } from './p365Fetch.ts';
+import { compareDay, countsAsSale, fetchAction, manualFileFor, newJob, orderCost, sortPage, step, toUploaded, AUTO_BY, type DetailOrder, type ListOrder, type StepDeps } from './p365Fetch.ts';
 import { normaliseOrders } from './p365.ts';
 
 const bill = (id: number, created_at: string, stage = 'unpaid'): ListOrder => ({ id, no: 35000 + id, stage, created_at });
@@ -133,4 +133,18 @@ test('a bill deleted since the list was read (empty answer) is skipped, not an e
   while (job.phase !== 'ready' && job.steps < 10) job = await step(job, deps, 10);
   assert.equal(job.error, null);
   assert.deepEqual(job.orders.map((o) => o.order_no), ['35001']);
+});
+
+test('the fetch repairs itself: an unsaved or stuck day is read again after 45 minutes, up to 4 attempts; a saved day is left alone', () => {
+  const now = new Date('2026-12-02T03:00:00Z');
+  const base = { date: '2026-12-01', steps: 7, error: null, started_at: '2026-12-02T01:00:00Z', finished_at: null, result: null };
+  assert.equal(fetchAction(null, '2026-12-01', now), 'new');
+  assert.equal(fetchAction({ ...base, date: '2026-11-30', phase: 'done' }, '2026-12-01', now), 'new');
+  assert.equal(fetchAction({ ...base, phase: 'detail' }, '2026-12-01', now), 'step');
+  assert.equal(fetchAction({ ...base, phase: 'done', result: { saved: true, why: '', orders: 206 }, finished_at: '2026-12-02T02:10:00Z' }, '2026-12-01', now), 'skip');
+  const refused = { ...base, phase: 'done' as const, result: { saved: false, why: 'น้อยผิดปกติ', orders: 53 } };
+  assert.equal(fetchAction({ ...refused, finished_at: '2026-12-02T02:30:00Z' }, '2026-12-01', now), 'skip'); // 30 min ago: wait
+  assert.equal(fetchAction({ ...refused, finished_at: '2026-12-02T02:10:00Z' }, '2026-12-01', now), 'retry');
+  assert.equal(fetchAction({ ...refused, finished_at: '2026-12-02T02:10:00Z', tries: 4 }, '2026-12-01', now), 'skip');
+  assert.equal(fetchAction({ ...base, phase: 'detail', error: 'ล็อกอินหมดอายุ', steps: 20 }, '2026-12-01', now), 'retry');
 });
