@@ -78,7 +78,7 @@ import { findIssues, gatherFacts, watchMessage } from './watchdog.ts';
 import { digestText, gatherDigest } from './adsDigest.ts';
 import { inboxStep } from './teamInbox.ts';
 import * as brain from './brain.ts';
-import { autoSendMode, dryList as autoSendDry, WAIT_MIN as AUTO_SEND_WAIT } from './autoSend.ts';
+import { autoReadyMode, autoSendMode, dryList as autoSendDry, WAIT_MIN as AUTO_SEND_WAIT } from './autoSend.ts';
 import { nameHashes, pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
 import { BadRequest, validateWebCost, validateCampaignSetting, validateSection, validateSettings, validateStage } from './validate.ts';
 
@@ -1333,7 +1333,15 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   // The site makes the picture itself (OpenAI); off without OPENAI_API_KEY, capped per day.
   if (path === '/api/studio/image-ai' && method === 'GET') return json(await imageAi.imageAiStatus(await imageAi.withOpenAiKey(env)));
   // Bills sent to the customer by themselves (worker/autoSend.ts): mode + the dry run's list; owners switch it.
-  if (path === '/api/order-notes/auto-send' && method === 'GET') return json({ mode: await autoSendMode(env.DB), wait_min: AUTO_SEND_WAIT, dry: await autoSendDry(env.DB) });
+  if (path === '/api/order-notes/auto-send' && method === 'GET') return json({ mode: await autoSendMode(env.DB), wait_min: AUTO_SEND_WAIT, dry: await autoSendDry(env.DB), ready_mode: await autoReadyMode(env.DB), ready_dry: await autoSendDry(env.DB, 50, 'auto_ready_dry:') });
+  // Sent bills → เตรียมส่ง (worker/autoSend.ts moveToReady); owners switch it.
+  if (path === '/api/order-notes/auto-ready' && method === 'POST') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    const on = (await body())?.mode === 'on';
+    await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES ('auto_ready', ?)").bind(on ? 'on' : 'dry').run();
+    await audit(env.DB, user, 'auto_ready.switch', 'meta_capi', { mode: on ? 'on' : 'dry' });
+    return json({ mode: on ? 'on' : 'dry' });
+  }
   if (path === '/api/order-notes/auto-send' && method === 'POST') {
     if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
     const on = (await body())?.mode === 'on';

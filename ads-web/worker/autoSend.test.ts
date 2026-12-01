@@ -33,7 +33,32 @@ test('send step: waits 30 min; dry run records and never calls advance; on sends
     await d1.prepare("INSERT INTO meta_capi (key, value) VALUES ('auto_send', 'on')").run();
     await queueSend(d1, bill() as any, new Date('2026-12-01T04:00:00Z'));
     const on = await autoSendStep(env, new Date('2026-12-01T04:31:00Z'));
-    assert.deepEqual(on, [{ no: 30001, sent: true, dry: false, why: null }]);
+    assert.deepEqual(on, [{ no: 30001, sent: true, dry: false, why: null, ready: 'dry' }]);
     assert.ok(calls.some((c) => c.startsWith('PUT') && c.includes('advance')));
+    assert.ok(!calls.some((c) => c.includes('change_stage')), 'ready step is a dry run until switched on');
+    assert.equal((await dryList(d1, 50, 'auto_ready_dry:'))[0].no, 30001);
+  } finally { globalThis.fetch = orig; }
+});
+
+test('ready step: once on, a sent bill is moved to paid (เตรียมส่ง) and read back; a refused move is recorded', async () => {
+  const { d1 } = sqliteD1(schema);
+  await d1.prepare("INSERT INTO meta_capi (key, value) VALUES ('auto_send', 'on'), ('auto_ready', 'on')").run();
+  let stage = 'draft'; let refuse = false; const bodies: any[] = [];
+  const orig = globalThis.fetch;
+  globalThis.fetch = (async (u: any, init: any) => {
+    if (String(u).includes('advance')) { stage = 'unpaid'; return new Response(''); }
+    if (String(u).includes('change_stage')) { bodies.push(JSON.parse(init.body)); if (refuse) return new Response('no', { status: 422 }); stage = 'paid'; return new Response('{}'); }
+    return new Response(JSON.stringify(bill({ stage })));
+  }) as typeof fetch;
+  const env = { DB: d1, P365_COOKIE: 'c' };
+  try {
+    await queueSend(d1, bill() as any, new Date('2026-12-01T03:00:00Z'));
+    assert.deepEqual(await autoSendStep(env, new Date('2026-12-01T03:31:00Z')), [{ no: 30001, sent: true, dry: false, why: null, ready: 'moved' }]);
+    assert.deepEqual(bodies[0], { orders: [11], stage: 'paid' });
+    stage = 'draft'; refuse = true;
+    await queueSend(d1, bill() as any, new Date('2026-12-01T04:00:00Z'));
+    assert.equal((await autoSendStep(env, new Date('2026-12-01T04:31:00Z')))[0].ready, 'failed');
+    const a = await d1.prepare("SELECT action FROM audit ORDER BY id").all<{ action: string }>();
+    assert.deepEqual(a.results.map((r) => r.action), ['bill.sent', 'bill.ready', 'bill.sent', 'bill.ready_failed']);
   } finally { globalThis.fetch = orig; }
 });

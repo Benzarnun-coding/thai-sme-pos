@@ -47,6 +47,7 @@ export function OrderNotesPage() {
       <CleanupSwitch />
       <CorrectionSwitch />
       <AutoSendSwitch />
+      <AutoReadySwitch />
       <CaseForwardSwitch />
       <NoteMisses refresh={tick} />
       <OrderNotesList date={date} dayLabel={date === todayBkk() ? 'วันนี้' : thaiDay(date)} refresh={tick} live={date === todayBkk()} />
@@ -600,6 +601,36 @@ export function OrderNotesList({ date, dayLabel, refresh = 0, live = false }: { 
 }
 
 /** Bills sent to the customer by themselves (worker/autoSend.ts): dry run until an owner switches it on. */
+/** Sent bills → เตรียมส่ง (Benz 1 Dec: the admin's summary is the confirmation; at 10:00 only Export is left). */
+function AutoReadySwitch() {
+  const { toast } = useUi();
+  const [st, setSt] = useState<{ ready_mode: 'on' | 'dry'; ready_dry: { no: number; total: number; items: number; would_at: string }[] } | null>(null);
+  const [open, setOpen] = useState(false);
+  const load = () => fetch('/api/order-notes/auto-send').then((r) => r.json()).then(setSt).catch(() => {});
+  useEffect(() => { load(); }, []);
+  async function flip() {
+    const on = st?.ready_mode !== 'on';
+    if (on && !confirm('เปิดย้ายบิลไปเตรียมส่งเอง? บิลที่ระบบส่งให้ลูกค้าแล้วจะไปอยู่แท็บ "เตรียมส่ง" ใน Page365 ทันที ทั้งโอนและปลายทาง')) return;
+    const r = await fetch('/api/order-notes/auto-ready', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: on ? 'on' : 'dry' }) });
+    const j = await r.json();
+    if (!r.ok) { toast(j.error ?? 'เปลี่ยนไม่ได้', 'bad'); return; }
+    toast(on ? 'เปิดย้ายไปเตรียมส่งแล้ว' : 'กลับเป็นทดลอง (ไม่ย้ายจริง)', 'ok'); load();
+  }
+  if (!st) return null;
+  return (
+    <div className={`banner ${st.ready_mode === 'on' ? 'info' : ''}`}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+        <span><b>ย้ายไปเตรียมส่งเอง: {st.ready_mode === 'on' ? 'เปิด' : 'ทดลอง (ยังไม่ย้ายจริง)'}</b> — บิลที่ระบบส่งให้ลูกค้าแล้วไปแท็บ "เตรียมส่ง" ทันที (โอนและปลายทาง) · เช้าแอดมินกด Export อย่างเดียว · บิลที่มีคำเตือนค้างเป็นร่างให้คนตรวจ · ทดลองแล้ว {st.ready_dry.length} ใบที่จะย้าย</span>
+        <span style={{ display: 'flex', gap: 6 }}>
+          {st.ready_dry.length > 0 && <button className="ghost small" onClick={() => setOpen(!open)}>{open ? 'ซ่อน' : 'ดูบิลที่จะย้าย'}</button>}
+          <button className="ghost small" onClick={flip}>{st.ready_mode === 'on' ? 'ปิด (กลับเป็นทดลอง)' : 'เปิดย้ายจริง'}</button>
+        </span>
+      </div>
+      {open && <ul className="small">{st.ready_dry.map((d) => <li key={d.no}>#{d.no} · {d.items} ชิ้น · {baht(d.total)} · {when(d.would_at)}</li>)}</ul>}
+    </div>
+  );
+}
+
 function AutoSendSwitch() {
   const { toast } = useUi();
   const [st, setSt] = useState<{ mode: 'on' | 'dry'; wait_min: number; dry: { no: number; total: number; items: number; would_at: string }[] } | null>(null);

@@ -25,6 +25,7 @@ const LABEL: Record<string, string> = {
   'grokad.review.error': 'ตรวจแอดทดสอบที่รันอยู่พัง',
   'studio.autosets.error': 'จับคู่ภาพกับแคปชันพัง',
   'bill.send_failed': 'ส่งบิลให้ลูกค้าไม่สำเร็จ',
+  'bill.ready_failed': 'ย้ายบิลไปเตรียมส่งไม่สำเร็จ (บิลส่งแล้ว ค้างที่ยังไม่จ่าย)',
   'campaign.copy.failed': 'คัดลอกแคมไม่สำเร็จ',
   'p365.fetch.refused': 'ดึงออเดอร์ Page365 ได้น้อยผิดปกติ (ระบบไม่บันทึก และลองใหม่เอง)',
 };
