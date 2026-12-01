@@ -73,6 +73,7 @@ import { adjustCampaignMetrics, adjustmentDays, loadAdjustments, seedFromSent, s
 import { buildEnabled, checkBuilds, listRequests, modalValues, postPicker, registerCommand, requestInteraction, syncTitles } from './featureRequests.ts';
 import * as imageAi from './openaiImage.ts';
 import * as autopilot from './autopilot.ts';
+import { retryMetaLimit } from './metaRetry.ts';
 import { findIssues, gatherFacts, watchMessage } from './watchdog.ts';
 import { digestText, gatherDigest } from './adsDigest.ts';
 import { inboxStep } from './teamInbox.ts';
@@ -193,7 +194,7 @@ async function claimAndLaunchGrok(env: Env, setId: number, who: string): Promise
     return { claimed: false, status: g?.status ?? null };
   }
   const cfg = await grokAds.loadStudioAds(env.DB);
-  const r = await grokAds.launchSet(env, metaFor(env) as unknown as grokAds.GrokMeta, cfg, setId, () => budgetRoom(env))
+  const r = await grokAds.launchSet(env, retryMetaLimit(metaFor(env)) as unknown as grokAds.GrokMeta, cfg, setId, () => budgetRoom(env))
     .catch((err: any) => ({ ok: false, text: String(err?.message ?? err) }));
   await audit(env.DB, who === autopilot.AUTO_WHO ? 'autopilot' : `discord:${who}`, r.ok ? 'grokad.launched' : 'grokad.failed', String(setId), { text: r.text });
   if (r.ok) await grokAds.stageGrok(env.DB).catch(() => []);
