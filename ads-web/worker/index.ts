@@ -229,8 +229,8 @@ async function runBrain(env: Env, trigger: string, opts: { dry?: boolean } = {})
   let dailyNow: number | null = null;
   try { dailyNow = Number(JSON.parse(lastRun?.report ?? '{}').totals?.daily_budget_after) || null; } catch { /* none */ }
   const facts: brain.BrainFacts = {
-    month: g.month, goal_net: g.goal.monthly_net, net_so_far: g.net, projected: g.projected, needed_per_day: g.needed_per_day,
-    mer_7d: g.mer_7d, gross_margin: g.gross_margin, days_counted: g.days.length, days_in_month: g.days_in_month, breakeven: ideas.breakeven ?? null,
+    ...brain.monthView(g, bkkDate(0)),
+    mer_7d: g.mer_7d, gross_margin: g.gross_margin, breakeven: ideas.breakeven ?? null,
     families: (ideas.families ?? []).slice(0, 15).map((f: any) => ({ family: f.family, label: f.label, orders: f.orders, pieces: f.pieces, spend: Math.round(f.spend), roas: f.roas === null ? null : Math.round(f.roas * 100) / 100, net_before_ads: Math.round(f.net_before_ads) })),
     picture_lessons: lessons?.image_lines ?? [], caption_lessons: lessons?.caption_lines ?? [],
     tests: { running: await grokAds.testSlotsUsed(env.DB), slots: cfg.max_active, launched_7d: launched?.n ?? 0, graduated_7d: graduated?.n ?? 0,

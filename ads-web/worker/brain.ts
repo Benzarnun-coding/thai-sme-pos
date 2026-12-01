@@ -14,8 +14,23 @@ export const BOUNDS = {
   families: 3,
 };
 
+/**
+ * The goal counts yesterday's month, so a Monday run on the 1st saw the finished month against the new month's goal
+ * (1 Dec: November's 227,959 judged against December's 500,000). When the counted month isn't today's, it is shown as
+ * closed and the goal is the new month's, from zero.
+ */
+export function monthView(g: { month: string; goal: { monthly_net: number }; net: number; projected: number | null; needed_per_day: number; days: unknown[]; days_in_month: number }, today: string): Pick<BrainFacts, 'month' | 'goal_net' | 'net_so_far' | 'projected' | 'needed_per_day' | 'closed_month' | 'days_counted' | 'days_in_month'> {
+  const now = today.slice(0, 7);
+  if (g.month === now) return { month: g.month, goal_net: g.goal.monthly_net, net_so_far: g.net, projected: g.projected, needed_per_day: g.needed_per_day, closed_month: null, days_counted: g.days.length, days_in_month: g.days_in_month };
+  const [y, m] = now.split('-').map(Number);
+  const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return { month: now, goal_net: g.goal.monthly_net, net_so_far: 0, projected: null, needed_per_day: Math.round(g.goal.monthly_net / days), closed_month: { month: g.month, net: g.net }, days_counted: 0, days_in_month: days };
+}
+
 export interface BrainFacts {
   month: string; goal_net: number; net_so_far: number; projected: number | null; needed_per_day: number;
+  /** the month the numbers were counted in is over (a run on the 1st counts yesterday's month): the goal is the new month's */
+  closed_month?: { month: string; net: number } | null;
   mer_7d: number | null; gross_margin: number | null; days_counted: number; days_in_month: number;
   breakeven: number | null;
   families: { family: string; label: string; orders: number; pieces: number; spend: number; roas: number | null; net_before_ads: number }[];
@@ -73,8 +88,9 @@ export function brainPrompt(f: BrainFacts): { system: string; user: string } {
 {"summary":"<3-4 ประโยค>","forecast":{"month_net":<ตัวเลขหรือ null>,"on_track":true/false/null,"why":"<สั้น>"},"working":["…"],"not_working":["…"],"focus":["FAMILY"],"avoid":["FAMILY"],"settings":{"scale_mer":<ตัวเลข>,"test_budget":<ตัวเลข>,"images_per_day":<ตัวเลข>},"why_changes":"<ทำไมตั้งค่าแบบนี้>","for_people":["…"]}`;
   const fam = f.families.map((x) => `- ${x.family} ${x.label}: ออเดอร์ ${x.orders} · ${x.pieces} ชิ้น · ค่าแอด ${b(x.spend)} · ROAS จริง ${x.roas === null ? '–' : x.roas.toFixed(2)} · กำไรก่อนแอด ${b(x.net_before_ads)}`).join('\n');
   const user = [
+    ...(f.closed_month ? [`## เดือน ${f.closed_month.month} จบแล้ว: กำไรสุทธิ ${b(f.closed_month.net)} (เป้าตอนนั้นเป็นของเดือนนั้น ห้ามเทียบกับเป้าด้านล่าง)`] : []),
     `## เป้าเดือน ${f.month}: กำไรสุทธิ ${b(f.goal_net)} (ยังไม่หักค่าใช้จ่ายคงที่)`,
-    `นับแล้ว ${f.days_counted}/${f.days_in_month} วัน · กำไรสุทธิถึงตอนนี้ ${b(f.net_so_far)} · ถ้าเดินแบบนี้ทั้งเดือน ${b(f.projected)} · ต้องได้วันละ ${b(f.needed_per_day)} ในวันที่เหลือ`,
+    f.closed_month ? `เดือนนี้เพิ่งเริ่ม ยังไม่มีวันที่นับ · ต้องได้วันละ ${b(f.needed_per_day)} · คาดการณ์จากจังหวะ 7 วันล่าสุด (MER, งบ) ว่าเดือนนี้จะถึงไหม` : `นับแล้ว ${f.days_counted}/${f.days_in_month} วัน · กำไรสุทธิถึงตอนนี้ ${b(f.net_so_far)} · ถ้าเดินแบบนี้ทั้งเดือน ${b(f.projected)} · ต้องได้วันละ ${b(f.needed_per_day)} ในวันที่เหลือ`,
     `MER จริง 7 วัน ${f.mer_7d?.toFixed(2) ?? '–'} · gross margin ${f.gross_margin === null ? '–' : `${Math.round(f.gross_margin * 100)}%`} · จุดคุ้มทุน ROAS ทั้งร้าน ${f.breakeven?.toFixed(2) ?? '–'}`,
     `## งบ: เพดานรวม/วัน ${b(f.budget.total_daily_cap)} · งบรวมตอนนี้ ${b(f.budget.daily_now)}`,
     `## ค่าที่ตั้งอยู่: scale_mer ${f.settings_now.scale_mer} · test_budget ${f.settings_now.test_budget} · images_per_day ${f.settings_now.images_per_day}`,
