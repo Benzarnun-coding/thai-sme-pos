@@ -144,3 +144,7 @@ total, payment). It learns from its misses: each prompt shows the latest 6 misse
 note) and 2 hits. Nothing is sent or filled from it. Runs on webhook deliveries every 5 min (3 notes: new first, then back
 30 days); owners can run 10 at once (Log tab card "AI สรุปออเดอร์เอง", `POST /api/note-shadow/run`). Off switch: meta_capi
 `note_shadow` = `off`. Known gap: the chat store has no photos, so a model shown only in a picture the customer sent is not seen.
+Ready bar (Benz 1 Dec: "100 ผิดหนึ่ง"): the AI will act alone only on notes it is confident about. Over the last 300 notes
+the confident ones must be right ≥ 99% and be ≥ 60% of all notes; first time met → one Discord post tagging the approvers
+(`note_shadow_ready_at`). Going live is still Benz's switch. Prompts also carry what admins actually charged in the last
+7 days per model, pieces and payment (`priceHints`), since early misses were mostly COD +50 / promo totals.

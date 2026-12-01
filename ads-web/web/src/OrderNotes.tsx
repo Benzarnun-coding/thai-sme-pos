@@ -631,7 +631,8 @@ export function OrderNotesList({ date, dayLabel, refresh = 0, live = false }: { 
 function ShadowCard() {
   const { toast } = useUi();
   type Day = { day: string; n: number; all: number; items: number; total: number; pay: number; usd: number };
-  const [st, setSt] = useState<{ days: Day[]; misses: { note_at: string; admin_text: string; ai_text: string; why: string; items_ok: number; total_ok: number; pay_ok: number }[]; left: number } | null>(null);
+  type Ready = { window: number; confident: number; confident_ok: number; accuracy: number | null; coverage: number | null; ready: boolean };
+  const [st, setSt] = useState<{ days: Day[]; misses: { note_at: string; admin_text: string; ai_text: string; why: string; items_ok: number; total_ok: number; pay_ok: number }[]; left: number; readiness: Ready } | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const load = () => fetch('/api/note-shadow').then((r) => r.json()).then((j) => { if (!j.error) setSt(j); }).catch(() => {});
@@ -652,6 +653,9 @@ function ShadowCard() {
           <button className="ghost small" onClick={() => setOpen(!open)}>{open ? 'ซ่อน' : 'ดูรายวัน/ที่พลาด'}</button>
           <button className="ghost small" disabled={busy} onClick={run}>{busy ? 'กำลังสรุป…' : 'สรุปเพิ่ม 10 ใบ'}</button>
         </span>
+      </div>
+      <div className="small">
+        <b>{st.readiness.ready ? '✅ ถึงเกณฑ์ปล่อยใช้จริงแล้ว' : '⏳ ยังไม่ถึงเกณฑ์ปล่อยใช้จริง'}</b> — เกณฑ์: {st.readiness.window}/300 ใบล่าสุด ใบที่ AI มั่นใจต้องถูก ≥ 99% (ผิดไม่เกิน 1 ใน 100) และมั่นใจ ≥ 60% ของทั้งหมด · ตอนนี้มั่นใจ {num(st.readiness.confident)} ใบ ({st.readiness.coverage === null ? '–' : `${Math.round(st.readiness.coverage * 100)}%`}) ถูก {st.readiness.accuracy === null ? '–' : `${(st.readiness.accuracy * 100).toFixed(1)}%`} · ถึงเกณฑ์เมื่อไหร่ระบบแจ้งใน Discord เอง
       </div>
       {open && (
         <div className="small">

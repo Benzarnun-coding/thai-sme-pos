@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chatText, compareNotes, noteFrom, rootsOf } from './noteShadow.ts';
+import { chatText, compareNotes, noteFrom, priceHints, readinessOf, rootsOf } from './noteShadow.ts';
 import { parseOrderNote } from './orderNotes.ts';
 
 test('compare: same items in any order and the same total/payment match; a size or total off does not', () => {
@@ -28,4 +28,18 @@ test('the note is built from fields and reads back the same', () => {
   assert.equal(t, 'ORI-01 30 2ตัว\nORI-05 30\ncod449');
   assert.equal(compareNotes(parseOrderNote('ORI-01  30  2\nORI-05  30\ncod 449'), parseOrderNote(t)).all_ok, true);
   assert.equal(noteFrom({ items: [], payment: 'cod', total: 0 }), '');
+});
+
+test('price hints: what admins charged per model, pieces and payment', () => {
+  const h = priceHints(['501/1 32\n501/2 32\n501/3 32\ncod599', '501/1/2/3 sz34\ncod 649', '501/3 30\n501/2 30\n501/1 30\ncod599', 'D02 29 2ตัว\ncod349', '501/1 32\nD02 30\ncod500']);
+  assert.deepEqual(h.get('501'), ['501 · 3 ตัว · ปลายทาง → 599 (2 ครั้ง) หรือ 649 (1 ครั้ง)']);
+  assert.deepEqual(h.get('D02'), ['D02 · 2 ตัว · ปลายทาง → 349 (1 ครั้ง)']);
+});
+
+test('ready only when the confident ones are right 99 in 100 over 300 notes and cover 60%', () => {
+  const rows = (conf: number, wrong: number, rest: number) => [...Array(conf - wrong).fill({ confident: 1, all_ok: 1 }), ...Array(wrong).fill({ confident: 1, all_ok: 0 }), ...Array(rest).fill({ confident: 0, all_ok: 0 })];
+  assert.equal(readinessOf(rows(200, 1, 100)).ready, true);
+  assert.equal(readinessOf(rows(200, 3, 100)).ready, false, '98.5%');
+  assert.equal(readinessOf(rows(150, 0, 150)).ready, false, 'covers only half');
+  assert.equal(readinessOf(rows(100, 0, 50)).ready, false, 'too few notes yet');
 });

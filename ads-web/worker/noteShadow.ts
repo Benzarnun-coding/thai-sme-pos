@@ -20,7 +20,7 @@ export const SHADOW_PER_STEP = 3;
 const STEP_EVERY_MIN = 5;
 const BACKFILL_DAYS = 30;
 
-export interface ShadowEnv { DB: D1Database; ANTHROPIC_API_KEY?: string; ANTHROPIC_WORKSPACE_ID?: string; SHADOW_MODEL?: string }
+export interface ShadowEnv { DB: D1Database; ANTHROPIC_API_KEY?: string; ANTHROPIC_WORKSPACE_ID?: string; SHADOW_MODEL?: string; DISCORD_BOT_TOKEN?: string; DISCORD_CHANNEL_ID?: string; DISCORD_APPROVER_IDS?: string }
 
 // Fields, not free text: the note is built from them (the first run wrote "ORI-01 34 ORI-02 34 cod399" on one line, or the
 // payment line in the middle, which the parser can't read even when the content was right).
@@ -85,7 +85,7 @@ export function rootsOf(texts: string[]): string[] {
 
 interface NoteRow { mid: string; psid: string; at: string; text: string }
 
-async function contextFor(db: D1Database, n: NoteRow): Promise<{ chat: ChatLine[]; campaign: string | null; catalog: string[] }> {
+async function contextFor(db: D1Database, n: NoteRow): Promise<{ chat: ChatLine[]; campaign: string | null; catalog: string[]; roots: string[] }> {
   const from = new Date(Date.parse(n.at) - 3 * 86_400_000).toISOString();
   const chat = (await db.prepare('SELECT at, from_page, text, attachments FROM chat_messages WHERE psid = ? AND at >= ? AND at < ? ORDER BY at DESC LIMIT 40').bind(n.psid, from, n.at).all<ChatLine>()).results.reverse();
   const ref = await db.prepare(`SELECT r.campaign_id, COALESCE(m.campaign_id, r.campaign_id) cid FROM ad_referrals r LEFT JOIN ad_map m ON m.ad_id = r.ad_id WHERE r.psid = ? AND r.at <= ? ORDER BY r.at DESC LIMIT 1`).bind(n.psid, n.at).first<{ cid: string | null }>().catch(() => null);
@@ -96,11 +96,35 @@ async function contextFor(db: D1Database, n: NoteRow): Promise<{ chat: ChatLine[
     const rows = (await db.prepare(`SELECT code, name, min(price) price FROM catalog WHERE upper(code) = ? OR upper(code) LIKE ? OR upper(code) LIKE ? GROUP BY code LIMIT 12`).bind(r, `${r}/%`, `${r}-%`).all<{ code: string; name: string; price: number | null }>()).results;
     for (const x of rows) catalog.push(`${x.code}: ${x.name}${x.price ? ` (ราคาตั้ง ${x.price})` : ''}`);
   }
-  return { chat, campaign, catalog };
+  return { chat, campaign, catalog, roots };
+}
+
+const rootOfCode = (c: string) => c.toUpperCase().split(/[/-]/)[0].replace(/^E(?=\d)/, '');
+
+/**
+ * What admins actually charged this week, per model root, pieces and payment ("501 · 3 ตัว · cod → 599 (84 ครั้ง)"):
+ * the first runs' total misses were mostly the COD +50 and promo prices the chat didn't spell out.
+ */
+export function priceHints(notes: string[]): Map<string, string[]> {
+  const m = new Map<string, Map<string, Map<number, number>>>();
+  for (const t of notes) {
+    const p = parseOrderNote(t);
+    if (!p?.items.length || p.total == null || !p.payment) continue;
+    const roots = [...new Set(p.items.map((i) => rootOfCode(i.code)))];
+    if (roots.length !== 1) continue; // mixed models: no clean price per model
+    const pcs = p.items.reduce((a, i) => a + i.qty, 0);
+    const k = `${pcs} ตัว · ${p.payment === 'cod' ? 'ปลายทาง' : 'โอน'}`;
+    const byRoot = m.get(roots[0]) ?? new Map(); m.set(roots[0], byRoot);
+    const totals = byRoot.get(k) ?? new Map<number, number>(); byRoot.set(k, totals);
+    totals.set(p.total, (totals.get(p.total) ?? 0) + 1);
+  }
+  const out = new Map<string, string[]>();
+  for (const [root, byKey] of m) out.set(root, [...byKey].sort((a, b) => a[0].localeCompare(b[0])).map(([k, totals]) => `${root} · ${k} → ${[...totals].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([t, c]) => `${t} (${c} ครั้ง)`).join(' หรือ ')}`));
+  return out;
 }
 
 /** Shared by every note of a step: the codes admins wrote most in the last 7 days (with catalog names) and the substitutes. */
-export async function shopContext(db: D1Database, at: string): Promise<{ frequent: string[]; subs: string[] }> {
+export async function shopContext(db: D1Database, at: string): Promise<{ frequent: string[]; subs: string[]; prices: Map<string, string[]> }> {
   const from = new Date(Date.parse(at) - 7 * 86_400_000).toISOString();
   const notes = (await db.prepare('SELECT text FROM order_notes WHERE at >= ? AND at < ? ORDER BY at DESC LIMIT 600').bind(from, at).all<{ text: string }>()).results;
   const count = new Map<string, number>();
@@ -112,7 +136,7 @@ export async function shopContext(db: D1Database, at: string): Promise<{ frequen
     frequent.push(x?.name ? x.name : c);
   }
   const subs = (await db.prepare('SELECT code, sub FROM substitutes').all<{ code: string; sub: string }>().catch(() => ({ results: [] as { code: string; sub: string }[] }))).results.map((r) => `${r.code} → ส่ง ${r.sub}`);
-  return { frequent, subs };
+  return { frequent, subs, prices: priceHints(notes.map((n) => n.text)) };
 }
 
 /** The latest misses (and a few hits) as worked examples: what the chat ended with, what the AI wrote, what was right. */
@@ -127,7 +151,7 @@ export async function lessons(db: D1Database, notMid: string, limit = 6): Promis
   return out.join('\n\n');
 }
 
-export async function shadowOne(env: ShadowEnv, n: NoteRow, kind: 'live' | 'backfill', now = new Date(), shop?: { frequent: string[]; subs: string[] }): Promise<{ all_ok: boolean; ai: string }> {
+export async function shadowOne(env: ShadowEnv, n: NoteRow, kind: 'live' | 'backfill', now = new Date(), shop?: { frequent: string[]; subs: string[]; prices: Map<string, string[]> }): Promise<{ all_ok: boolean; ai: string }> {
   const ctx = await contextFor(env.DB, n);
   const sc = shop ?? await shopContext(env.DB, n.at);
   const learned = await lessons(env.DB, n.mid);
@@ -136,6 +160,7 @@ export async function shadowOne(env: ShadowEnv, n: NoteRow, kind: 'live' | 'back
     `## แคมเปญที่ลูกค้ากดมา\n${ctx.campaign ?? '(ไม่ทราบ)'}`,
     `## สินค้าที่เกี่ยวข้อง\n${ctx.catalog.join('\n') || '(ไม่พบจากชื่อแคมเปญ ดูรหัสที่แอดมินใช้บ่อย)'}`,
     `## รหัสที่แอดมินใช้บ่อย 7 วันล่าสุด\n${sc.frequent.join('\n')}`,
+    `## ราคาที่แอดมินคิดจริง 7 วันล่าสุด (ใช้ตัดสินยอด)\n${ctx.roots.flatMap((r) => sc.prices.get(r) ?? []).join('\n') || '(ไม่มีข้อมูล)'}`,
     sc.subs.length ? `## รุ่นแทน (ชื่อในแคมเปญ → รุ่นที่ร้านส่งจริง)\n${sc.subs.join('\n')}` : '',
     `## แชท (เก่า → ใหม่)\n${chatText(ctx.chat) || '(ไม่มีแชทที่เก็บไว้)'}`,
     'เขียนบรรทัดสรุปออเดอร์ของแชทนี้',
@@ -170,6 +195,7 @@ export async function shadowStep(env: ShadowEnv, opts: { force?: boolean; n?: nu
     const r = await shadowOne(env, row, kind, now, shop).catch((err) => { console.error('shadow', row.mid, err?.message ?? err); return null; });
     if (r) { done++; if (r.all_ok) ok++; }
   }
+  if (done) await announceIfReady(env).catch((err) => console.error('shadow ready', err));
   return { done, ok };
 }
 
@@ -177,11 +203,50 @@ export interface ShadowStats {
   days: { day: string; n: number; all: number; items: number; total: number; pay: number; usd: number }[];
   misses: { note_at: string; admin_text: string; ai_text: string; why: string; items_ok: number; total_ok: number; pay_ok: number }[];
   left: number;
+  readiness: Readiness;
 }
 
 export async function shadowStats(db: D1Database): Promise<ShadowStats> {
   const days = (await db.prepare(`SELECT substr(datetime(note_at, '+7 hours'), 1, 10) day, count(*) n, sum(all_ok) "all", sum(items_ok) items, sum(total_ok) total, sum(pay_ok) pay, round(sum(coalesce(usd,0)), 4) usd FROM note_shadow GROUP BY day ORDER BY day DESC LIMIT 31`).all<ShadowStats['days'][number]>()).results;
   const misses = (await db.prepare(`SELECT note_at, admin_text, ai_text, why, items_ok, total_ok, pay_ok FROM note_shadow WHERE all_ok = 0 ORDER BY note_at DESC LIMIT 40`).all<ShadowStats['misses'][number]>()).results;
   const left = (await db.prepare(`SELECT count(*) n FROM order_notes o WHERE at >= datetime('now', '-${BACKFILL_DAYS} days') AND NOT EXISTS (SELECT 1 FROM note_shadow s WHERE s.mid = o.mid)`).first<{ n: number }>())?.n ?? 0;
-  return { days, misses, left };
+  return { days, misses, left, readiness: await readiness(db) };
+}
+
+// ---- when may it go live? (Benz 1 Dec: "ผมต้องการให้ 100 ผิดหนึ่ง") ----
+// The AI will act alone only on notes it is confident about; the rest stay with the admin. Ready = over the last
+// READY_WINDOW notes, the confident ones are right ≥ 99% (at most 1 wrong in 100) and they are at least READY_COVERAGE
+// of all notes (else it would hand nearly everything back). Announced once in Discord, tagging Benz and Max.
+export const READY_WINDOW = 300;
+export const READY_ACCURACY = 0.99;
+export const READY_COVERAGE = 0.6;
+
+export interface Readiness { window: number; confident: number; confident_ok: number; all_ok: number; accuracy: number | null; coverage: number | null; ready: boolean }
+
+export function readinessOf(rows: { confident: number; all_ok: number }[]): Readiness {
+  const conf = rows.filter((r) => r.confident);
+  const confOk = conf.filter((r) => r.all_ok).length;
+  const accuracy = conf.length ? confOk / conf.length : null;
+  const coverage = rows.length ? conf.length / rows.length : null;
+  return { window: rows.length, confident: conf.length, confident_ok: confOk, all_ok: rows.filter((r) => r.all_ok).length, accuracy, coverage,
+    ready: rows.length >= READY_WINDOW && accuracy !== null && accuracy >= READY_ACCURACY && (coverage ?? 0) >= READY_COVERAGE };
+}
+
+export async function readiness(db: D1Database): Promise<Readiness> {
+  const rows = (await db.prepare('SELECT confident, all_ok FROM note_shadow ORDER BY note_at DESC LIMIT ?').bind(READY_WINDOW).all<{ confident: number; all_ok: number }>()).results;
+  return readinessOf(rows);
+}
+
+/** Posts once when the bar is first met. */
+export async function announceIfReady(env: ShadowEnv): Promise<boolean> {
+  const r = await readiness(env.DB);
+  if (!r.ready || !env.DISCORD_BOT_TOKEN || !env.DISCORD_CHANNEL_ID) return false;
+  const done = await env.DB.prepare("SELECT value FROM meta_capi WHERE key = 'note_shadow_ready_at'").first<{ value: string }>().catch(() => null);
+  if (done) return false;
+  const ids = (env.DISCORD_APPROVER_IDS ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  const pct = (x: number | null) => (x === null ? '–' : `${(x * 100).toFixed(1)}%`);
+  const content = `✅ **AI สรุปออเดอร์เองพร้อมแล้ว** ${ids.map((id) => `<@${id}>`).join(' ')}\n${r.window} ใบล่าสุด: ใบที่ AI มั่นใจ ${r.confident} ใบ (${pct(r.coverage)}) ถูก ${r.confident_ok} ใบ = ${pct(r.accuracy)} (เกณฑ์ผิดไม่เกิน 1 ใน 100) · ใบที่ไม่มั่นใจยังให้แอดมินสรุปเอง\nดูรายละเอียดที่แท็บ Log ออเดอร์แชท · เปิดใช้จริงต้องให้เบ้นสั่ง`;
+  const res = await fetch(`https://discord.com/api/v10/channels/${env.DISCORD_CHANNEL_ID}/messages`, { method: 'POST', headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ content, allowed_mentions: { users: ids } }) });
+  if (res.ok) await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES ('note_shadow_ready_at', ?)").bind(new Date().toISOString()).run();
+  return res.ok;
 }
