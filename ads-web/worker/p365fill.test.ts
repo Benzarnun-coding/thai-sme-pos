@@ -274,3 +274,18 @@ test('PP- bill name: only D01, D02, 009/1, 009/2, 501/1-3 SKUs (idea #38, #40)',
   for (const s of ['D01-PK-NV-32', 'd02-pk-md-30', '0091-PK-NV-34', '0092-PK-MD-28', '5011-PK-MD-30', '5012-PK-NV-32', '5013-PK-BL-34']) assert.equal(isPiaBillSku(s), true, s);
   for (const s of ['5011-PK-BK-30', 'D01-PK-BK-32', '0093-PK-NV-30']) assert.equal(isPiaBillSku(s), false, s);
 });
+
+test('missing ตำบล: picked from a village name the customer typed, kept as a warning; no pick → the old warning stays', async () => {
+  const { fillTambon } = await import('./p365fill.ts');
+  const base = { name: 'x', phone: '0812345678', street: '9 ม.3', subdistrict: '', district: 'เมืองกระบี่', province: 'กระบี่', postal_code: '81000', from_image: false, source: 'chat' as const };
+  const w1 = ['ที่อยู่: ไม่มีตำบล/แขวง'];
+  const a = fillTambon(base, w1, ['อยู่แถวอ่าวนางค่ะ']);
+  assert.equal(a.subdistrict, 'อ่าวนาง');
+  assert.equal(a.guess?.how, 'clue');
+  assert.match(w1[0], /ระบบใส่ตำบล อ่าวนาง ให้เอง/);
+  const w2 = ['ที่อยู่: ไม่มีตำบล/แขวง'];
+  const b = fillTambon(base, w2, ['ขอบคุณค่ะ']);
+  assert.equal(b.subdistrict, '');
+  assert.deepEqual(w2, ['ที่อยู่: ไม่มีตำบล/แขวง']);
+  assert.equal(fillTambon({ ...base, subdistrict: 'ไสไทย' }, [], ['อ่าวนาง']).subdistrict, 'ไสไทย', 'a ตำบล already there is never changed');
+});

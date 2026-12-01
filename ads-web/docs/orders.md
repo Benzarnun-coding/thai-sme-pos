@@ -115,3 +115,16 @@ At 10:00 an admin only exports that tab for the courier. Bills with warnings sta
 are not moved. `moveToReady` in `worker/autoSend.ts`: `PUT orders/change_stage.json {orders: [id], stage: 'paid'}` + read-back, audit
 `bill.ready` / `bill.ready_failed` (the watchdog reports failures). Switch `meta_capi` `auto_ready` (Log tab, owner only); anything but
 `on` is a dry run that lists the bills it would move (`auto_ready_dry:<no>`). Shipped as a dry run.
+
+**Max work order 2026-12-01 (PR #54, "บอทแก้บิลมีปัญหา").**
+- Cases to อูนิ (`case_forward`): on since 19 Nov, both secrets set; last case sent 1 Dec 14:39 (HTTP 200).
+- Closing a case (`worker/caseDone.ts`, migration 0080 `case_done`): อูนิ calls `POST /webhook/uni/case-done` with the same
+  `Authorization` value it receives cases with (`UNI_CASE_WEBHOOK_KEY`), body `{bill_no, action, by?}`; a person can close one
+  from the Log tab (case-forward card › เคสที่ปิดว่าจัดการแล้ว). Each close is a row (who, what, when; no customer data) and one
+  untagged line in the order-problems channel: "✅ บิล #N จัดการแล้ว — โดย …: …".
+- Missing ตำบล filled at fill time (`fillTambon` in `worker/p365fill.ts`): district + postcode leave one name, or exactly one
+  candidate's name is in the address or the customer's own messages → it goes in, audit `fill.tambon_guess` (name, how,
+  candidates). The bill keeps a warning ("ระบบใส่ตำบล … ให้เอง — ช่วยเช็กก่อนส่ง"), so a person checks it and it is never
+  sent by itself (27 Oct: 15 of 216 picked, 3 wrong). No pick → as before. Web search for a ตำบล is not built.
+- Not built, waiting for Benz: fixing stopped bills without a person (stock short/negative, note total above list price +
+  shipping, mistyped codes) and อูนิ answering customers in the page chat (that is on อูนิ's side; the app still can't send).

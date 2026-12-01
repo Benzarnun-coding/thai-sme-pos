@@ -65,7 +65,7 @@ import { cleanupDrafts, cleanupOn, setCleanup } from './draftCleanup.ts';
 import { correctionOn, previewCorrections, setCorrection } from './noteCorrection.ts';
 import { caseForwardStatus, setCaseForward } from './caseForward.ts';
 import { accuracy, auditStep } from './fillAudit.ts';
-import { autoFillNote, autoFillOn, cronSweep, customerFor, loadMisses, setAutoFill, sweepNotes, tell, tellMiss } from './autoFill.ts';
+import { autoFillNote, autoFillOn, cronSweep, customerFor, loadMisses, postOrderChannel, setAutoFill, sweepNotes, tell, tellMiss } from './autoFill.ts';
 import { loadCapi, recentPurchases, saveCapi, sendOne, syncPurchases } from './metaPurchases.ts';
 import { captureSource, planNotePurchases } from './notePurchases.ts';
 import { dayOrders, reconcile } from './orderDay.ts';
@@ -78,6 +78,7 @@ import { findIssues, gatherFacts, watchMessage } from './watchdog.ts';
 import { digestText, gatherDigest } from './adsDigest.ts';
 import { inboxStep } from './teamInbox.ts';
 import * as brain from './brain.ts';
+import { closeCase as closeBillCase, keyMatches, readClose, recentClosed } from './caseDone.ts';
 import { autoReadyMode, autoSendMode, dryList as autoSendDry, WAIT_MIN as AUTO_SEND_WAIT } from './autoSend.ts';
 import { nameHashes, pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
 import { BadRequest, validateWebCost, validateCampaignSetting, validateSection, validateSettings, validateStage } from './validate.ts';
@@ -549,6 +550,13 @@ export default {
     if (url.pathname === '/webhook/uni.jpg' && env.ASSETS) return env.ASSETS.fetch(new Request(new URL('/uni.jpg', url)));
     if (url.pathname === '/webhook/privacy') return new Response(PRIVACY_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
     if (url.pathname === '/webhook/discord' && req.method === 'POST') return discordInteraction(req, env, ctx);
+    // อูนิ closes a bill case (worker/caseDone.ts): same Authorization value we send it cases with.
+    if (url.pathname === '/webhook/uni/case-done' && req.method === 'POST') {
+      if (!keyMatches(req.headers.get('Authorization'), env.UNI_CASE_WEBHOOK_KEY)) return json({ error: 'unauthorized' }, 401);
+      const c = readClose(await req.json().catch(() => null), 'อูนิ');
+      if ('error' in c) return json(c, 400);
+      return json(await closeBillCase(env.DB, c, (t: string) => postOrderChannel(env, () => t)));
+    }
     // The idea routine pings this when it's done (no auth: it only re-reads GitHub, same as the 3-hourly sweep).
     if (url.pathname === '/webhook/idea-check' && req.method === 'POST') return json({ found: await checkBuilds(env).catch(() => 0) });
     if (url.pathname === '/webhook/meta') {
@@ -1026,6 +1034,12 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     return json({ on });
   }
   // Bill cases also sent to Max's bot (caseForward.ts): GET = switch, whether the secrets are in, last result, a sample; PUT = the switch, owner only.
+  if (path === '/api/order-notes/case-done' && method === 'GET') return json({ closed: await recentClosed(env.DB) });
+  if (path === '/api/order-notes/case-done' && method === 'POST') {
+    const c = readClose(await body(), user);
+    if ('error' in c) throw new BadRequest(c.error);
+    return json(await closeBillCase(env.DB, c, (t: string) => postOrderChannel(env, () => t)));
+  }
   if (path === '/api/order-notes/case-forward' && method === 'GET') return json(await caseForwardStatus(env));
   if (path === '/api/order-notes/case-forward' && method === 'PUT') {
     if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');

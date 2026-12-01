@@ -11,7 +11,7 @@
 
 import { addressLine, readAddressTiered, type AddressUsage, type ChatMessage } from './addressReader.ts';
 import { audit } from './db.ts';
-import { completeAddress } from './thaiAddress.ts';
+import { completeAddress, guessSubdistrict } from './thaiAddress.ts';
 import { parseOrderNote, type NoteItem } from './orderNotes.ts';
 import { loadSubstitutes, subKey } from './substitutes.ts';
 import { piaHas } from './stock.ts';
@@ -226,6 +226,26 @@ export interface FillPlan {
   warnings: string[];
   /** the customer's own messages about size, when a line's size isn't made */
   said: string[];
+  /** a ตำบล the system put in itself (Max 1 Dec, PR #54): how it was picked, from which names */
+  tambon_guess?: { sub: string; how: 'only' | 'clue'; candidates: string[] };
+}
+
+/**
+ * A missing ตำบล is filled from what we have instead of waiting for the customer (Max 2026-12-01, work order PR #54:
+ * "ไม่ต้องรอลูกค้าเสียเวลา"): district + postcode leave one name (`only`), or exactly one candidate's name is in the
+ * address or the customer's own messages (`clue`, e.g. a village name). Measured 27 Oct: the picker chose 15 of 216
+ * bills and 3 were wrong, so the bill keeps a warning — a person checks it and it is never sent by itself.
+ * No pick → the "ไม่มีตำบล/แขวง" warning stays and the customer is asked as before.
+ */
+export function fillTambon(address: PlanAddress, warnings: string[], customerSaid: string[]): PlanAddress & { guess?: FillPlan['tambon_guess'] } {
+  if (address.subdistrict.trim() || !address.district.trim() || !/^\d{5}$/.test(address.postal_code)) return address;
+  const g = guessSubdistrict(address.district, address.province, address.postal_code, [address.street, ...customerSaid]);
+  if (!g.sub || !g.how) return address;
+  const i = warnings.indexOf('ที่อยู่: ไม่มีตำบล/แขวง');
+  const why = g.how === 'only' ? 'อำเภอ + รหัสไปรษณีย์มีตำบลเดียว' : `เจอชื่อ "${g.sub}" ในที่อยู่/แชทลูกค้า (จาก ${g.candidates.length} ตำบลที่เป็นไปได้)`;
+  const w = `ที่อยู่: ระบบใส่ตำบล ${g.sub} ให้เอง (${why}) — ช่วยเช็กก่อนส่ง`;
+  if (i >= 0) warnings[i] = w; else warnings.push(w);
+  return { ...address, subdistrict: g.sub, guess: { sub: g.sub, how: g.how, candidates: g.candidates } };
 }
 
 export interface FillEnv extends P365Env { ANTHROPIC_API_KEY?: string; ANTHROPIC_WORKSPACE_ID?: string; ADDRESS_MODEL?: string; /** the model for photos / not found (readAddressTiered) */ ADDRESS_MODEL_HARD?: string; /** set → each address read is logged to audit */ DB?: D1Database }
@@ -334,6 +354,7 @@ export async function planFill(env: FillEnv, note: { psid: string; at: string; t
   // customer who cancelled, or a size in the note that isn't the one they asked for (Benz 15 Oct, #29329, #29367).
   // Address: Page365's own when complete, else the one read from the chat (typed or a photo).
   let address: PlanAddress | null = draft ? draftAddress(draft) : null;
+  let tambon_guess: FillPlan['tambon_guess'];
   if (draft && opts.readAddress !== false && env.ANTHROPIC_API_KEY) {
     const read = await readAddressTiered(env.ANTHROPIC_API_KEY, chat, { cheap: env.ADDRESS_MODEL, strong: env.ADDRESS_MODEL_HARD, workspaceId: env.ANTHROPIC_WORKSPACE_ID, orderNote: note.text }).catch((err) => ({ problems: [`อ่านที่อยู่ไม่สำเร็จ: ${err?.message ?? err}`] } as { problems: string[]; cancelled?: boolean; size_mismatch?: string; customer_sizes?: string[]; usages?: AddressUsage[] } & Partial<PlanAddress>));
     // Tokens and price of every read (the $20/month workspace cap ran out on 23 Oct with no record of where it went).
@@ -350,6 +371,10 @@ export async function planFill(env: FillEnv, note: { psid: string; at: string; t
       // A doubt alone (a name, a house number) doesn't keep the address off the bill: whatever is complete
       // enough to ship goes in, and the doubt goes to a person to check (Benz 15 Oct, bill #29372).
       address = validAddress({ ...read, name: read.name || draft.customer_name || '', source: 'chat' });
+      if (address) {
+        const filled = fillTambon(address, warnings, chat.filter((m) => !m.own && !m.auto).map((m) => m.message ?? ''));
+        if (filled.guess) { tambon_guess = filled.guess; const { guess: _g, ...rest } = filled; address = rest; }
+      }
     }
   } else if (draft && !address) {
     warnings.push(opts.readAddress === false ? 'ยังไม่ได้อ่านที่อยู่จากแชท' : 'ร่างยังไม่มีที่อยู่ครบ และยังไม่ได้ตั้ง ANTHROPIC_API_KEY ให้ระบบอ่านที่อยู่จากแชท — แอดมินกรอกเอง');
@@ -357,7 +382,7 @@ export async function planFill(env: FillEnv, note: { psid: string; at: string; t
   // No recipient name in the chat: the customer's Facebook name (Page365's customer name) is used (Benz 15 Oct).
   const pia = !!(env.DB && lines[0]?.sku && isPiaBillSku(lines[0].sku) && await piaHas(env.DB, lines[0].sku, lines[0].qty).catch(() => false));
   const bill_name = draft ? billName(draft.no, lines[0]?.sku ?? null, address?.name || draft.customer_name || '', pia) : null;
-  return { order: draft ? { id: draft.id, no: draft.no, stage: draft.stage } : null, lines, pia, payment: parsed.payment, shipping_id, shipping_option, subtotal, shipping, discount: Math.max(0, discount), total, chat_total, bill_name, address, problems, warnings, said, notes };
+  return { order: draft ? { id: draft.id, no: draft.no, stage: draft.stage } : null, lines, pia, payment: parsed.payment, shipping_id, shipping_option, subtotal, shipping, discount: Math.max(0, discount), total, chat_total, bill_name, address, problems, warnings, said, notes, ...(tambon_guess ? { tambon_guess } : {}) };
 }
 
 /** A checked address from the screen (the admin may have corrected it), or null. */
@@ -425,7 +450,9 @@ export async function applyFill(env: FillEnv, note: { psid: string; at: string; 
   await call(env, `orders/${orderId}.json`, { method: 'PUT', body: { order: { stage: 'draft', ...(plan.shipping_id ? { shipping_id: plan.shipping_id, shipping_option: plan.shipping_option } : {}), shipping_cost: plan.shipping, discount: plan.discount, ...customer }, order_items: items } });
 
   // 3. Read it back: the right SKUs and the total from the note, or report it.
-  return { plan, order: await checkBack(env, plan, orderId) };
+  const order = await checkBack(env, plan, orderId);
+  if (plan.tambon_guess && env.DB) await audit(env.DB, 'อัตโนมัติ', 'fill.tambon_guess', String(plan.order.no), { ...plan.tambon_guess, district: plan.address?.district, postal_code: plan.address?.postal_code }).catch(() => null);
+  return { plan, order };
 }
 
 /** Reads a bill back after a write and checks it holds the plan's SKUs, total and payment (throws what differs). */

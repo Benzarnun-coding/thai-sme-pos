@@ -336,7 +336,32 @@ function CaseForwardSwitch() {
         </span>
       </div>
       {show && <pre className="small" style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(st.sample, null, 2)}</pre>}
+      <ClosedCases />
     </div>
+  );
+}
+
+/** Cases closed as จัดการแล้ว (worker/caseDone.ts): อูนิ via /webhook/uni/case-done, or a person here. */
+function ClosedCases() {
+  const { toast } = useUi();
+  const [rows, setRows] = useState<{ id: number; at: string; bill_no: number; by: string; action: string }[] | null>(null);
+  const load = () => fetch('/api/order-notes/case-done').then((r) => r.json()).then((j) => setRows(j.closed ?? [])).catch(() => {});
+  useEffect(() => { load(); }, []);
+  async function close() {
+    const bill_no = prompt('ปิดเคสบิลเลขอะไร?'); if (!bill_no) return;
+    const action = prompt('ทำอะไรไป (บรรทัดเดียว)'); if (!action) return;
+    const r = await fetch('/api/order-notes/case-done', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ bill_no, action }) });
+    const j = await r.json();
+    if (!r.ok) { toast(j.error ?? 'ปิดไม่ได้', 'bad'); return; }
+    toast(`ปิดเคส #${j.bill_no} แล้ว`, 'ok'); load();
+  }
+  if (!rows) return null;
+  return (
+    <details className="small" style={{ marginTop: 6 }}>
+      <summary>เคสที่ปิดว่าจัดการแล้ว {num(rows.length)} (อูนิปิดเองได้ หรือกดปิดที่นี่ · โพสต์ ✅ ในห้องออเดอร์มีปัญหาให้ด้วย)</summary>
+      <button className="ghost small" onClick={close}>ปิดเคสบิล</button>
+      {rows.map((c) => <div key={c.id}>{when(c.at)} · #{c.bill_no} · {c.by}: {c.action}</div>)}
+    </details>
   );
 }
 
