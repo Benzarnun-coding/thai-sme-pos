@@ -48,6 +48,7 @@ export function OrderNotesPage() {
       <CorrectionSwitch />
       <AutoSendSwitch />
       <AutoReadySwitch />
+      <ShadowCard />
       <CaseForwardSwitch />
       <NoteMisses refresh={tick} />
       <OrderNotesList date={date} dayLabel={date === todayBkk() ? 'วันนี้' : thaiDay(date)} refresh={tick} live={date === todayBkk()} />
@@ -626,6 +627,43 @@ export function OrderNotesList({ date, dayLabel, refresh = 0, live = false }: { 
 }
 
 /** Bills sent to the customer by themselves (worker/autoSend.ts): dry run until an owner switches it on. */
+/** The AI's own order summaries in the shadow (worker/noteShadow.ts): how often they match the admin's, and the misses. */
+function ShadowCard() {
+  const { toast } = useUi();
+  type Day = { day: string; n: number; all: number; items: number; total: number; pay: number; usd: number };
+  const [st, setSt] = useState<{ days: Day[]; misses: { note_at: string; admin_text: string; ai_text: string; why: string; items_ok: number; total_ok: number; pay_ok: number }[]; left: number } | null>(null);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const load = () => fetch('/api/note-shadow').then((r) => r.json()).then((j) => { if (!j.error) setSt(j); }).catch(() => {});
+  useEffect(() => { load(); }, []);
+  async function run() {
+    setBusy(true);
+    try { const r = await fetch('/api/note-shadow/run?n=10', { method: 'POST' }); const j = await r.json(); if (!r.ok) throw new Error(j.error); toast(`AI สรุปเพิ่ม ${j?.done ?? 0} ใบ ตรง ${j?.ok ?? 0}`, 'ok'); load(); }
+    catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(false); }
+  }
+  if (!st) return null;
+  const sum = st.days.reduce((a, d) => ({ n: a.n + d.n, all: a.all + d.all, items: a.items + d.items, total: a.total + d.total, pay: a.pay + d.pay, usd: a.usd + d.usd }), { n: 0, all: 0, items: 0, total: 0, pay: 0, usd: 0 });
+  const pct = (x: number, n: number) => (n ? `${Math.round((x / n) * 100)}%` : '–');
+  return (
+    <div className="banner">
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+        <span><b>AI สรุปออเดอร์เอง (ทดลองเงา ไม่ส่งจริง)</b> — อ่านแชทเดียวกับแอดมินแล้วเขียนสรุปเอง เทียบกับของแอดมิน · ตรงทั้งใบ {pct(sum.all, sum.n)} จาก {num(sum.n)} ใบ (รุ่น/ไซส์/จำนวน {pct(sum.items, sum.n)} · ยอด {pct(sum.total, sum.n)} · วิธีจ่าย {pct(sum.pay, sum.n)}) · ค่า AI ${sum.usd.toFixed(2)} · ย้อนหลังเหลือ {num(st.left)} ใบ</span>
+        <span style={{ display: 'flex', gap: 6 }}>
+          <button className="ghost small" onClick={() => setOpen(!open)}>{open ? 'ซ่อน' : 'ดูรายวัน/ที่พลาด'}</button>
+          <button className="ghost small" disabled={busy} onClick={run}>{busy ? 'กำลังสรุป…' : 'สรุปเพิ่ม 10 ใบ'}</button>
+        </span>
+      </div>
+      {open && (
+        <div className="small">
+          {st.days.map((d) => <div key={d.day}>{d.day} · {num(d.n)} ใบ · ตรง {pct(d.all, d.n)} · รุ่น {pct(d.items, d.n)} · ยอด {pct(d.total, d.n)} · จ่าย {pct(d.pay, d.n)}</div>)}
+          <b>ที่พลาดล่าสุด</b>
+          {st.misses.map((m, i) => <div key={i}>{when(m.note_at)} · แอดมิน “{m.admin_text.replace(/\n/g, ' / ')}” · AI “{m.ai_text.replace(/\n/g, ' / ') || 'ว่าง'}” {!m.items_ok && '· รุ่นต่าง'}{!m.total_ok && ' · ยอดต่าง'}{!m.pay_ok && ' · จ่ายต่าง'} · {m.why}</div>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Sent bills → เตรียมส่ง (Benz 1 Dec: the admin's summary is the confirmation; at 10:00 only Export is left). */
 function AutoReadySwitch() {
   const { toast } = useUi();

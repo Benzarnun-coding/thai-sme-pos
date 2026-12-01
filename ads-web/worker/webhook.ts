@@ -85,6 +85,8 @@ export async function receiveWebhook(req: Request, env: WebhookEnv, ctx: Executi
   // Webhook deliveries are the clock for sending Page365 purchases to Meta (at most every 10 minutes; off by default)
   // and for the fill sweep (a note whose draft never opened or whose fill was cut short; at most every 5 minutes).
   // …and for reading the team's replies to the bot in Discord (teamInbox.ts; at most every 5 minutes).
+  // The AI writes its own order summary in the shadow (noteShadow.ts), at most every 5 minutes.
+  ctx.waitUntil(import('./noteShadow.ts').then(({ shadowStep }) => shadowStep(env as any)).catch((err) => console.error('note shadow', err)));
   ctx.waitUntil(import('./teamInbox.ts').then(async ({ inboxStep }) => {
     const { askClaude } = await import('./studio.ts');
     await inboxStep(env as any, (system, content) => askClaude(env as any, system, content, 800, 'low'));

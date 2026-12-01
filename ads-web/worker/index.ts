@@ -78,6 +78,7 @@ import { findIssues, gatherFacts, watchMessage } from './watchdog.ts';
 import { digestText, gatherDigest } from './adsDigest.ts';
 import { inboxStep } from './teamInbox.ts';
 import * as brain from './brain.ts';
+import { shadowStats, shadowStep } from './noteShadow.ts';
 import { closeCase as closeBillCase, keyMatches, readClose, recentClosed } from './caseDone.ts';
 import { autoReadyMode, autoSendMode, readySweep, dryList as autoSendDry, WAIT_MIN as AUTO_SEND_WAIT } from './autoSend.ts';
 import { nameHashes, pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
@@ -1037,6 +1038,12 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     return json({ on });
   }
   // Bill cases also sent to Max's bot (caseForward.ts): GET = switch, whether the secrets are in, last result, a sample; PUT = the switch, owner only.
+  // AI order summaries in the shadow (noteShadow.ts): match rate by day + latest misses; owners can run a batch now.
+  if (path === '/api/note-shadow' && method === 'GET') return json(await shadowStats(env.DB));
+  if (path === '/api/note-shadow/run' && method === 'POST') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    return json(await shadowStep(env as any, { force: true, n: Math.min(10, Number(url.searchParams.get('n')) || 5) }));
+  }
   if (path === '/api/order-notes/case-done' && method === 'GET') return json({ closed: await recentClosed(env.DB) });
   if (path === '/api/order-notes/case-done' && method === 'POST') {
     const c = readClose(await body(), user);

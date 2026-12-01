@@ -135,3 +135,12 @@ Sweep (1 Dec, Benz "ทำต่อให้หมด"): bills sent by hand afte
 ยังไม่จ่าย. `readySweep` (autoSend.ts), at most every 30 min on webhook deliveries: Page365's order list back 36 h →
 bills still `unpaid` that an admin's order note filled → one `change_stage` to `paid`, one read back, audit
 `bill.ready_sweep`. Bills opened with no summary are never moved. Owners can run it now: `POST /api/order-notes/ready-sweep`.
+
+**AI order summary, shadow (Benz 2026-12-01, a 15-day trial before it writes the summary itself).** `worker/noteShadow.ts`,
+migration 0081 `note_shadow`. For every admin order note the AI (claude-haiku-5-5, low effort) reads the same chat up to
+that moment (redacted `chat_messages`, 3 days, 40 lines), the campaign of the ad the customer came from, and the catalog
+lines of the models in play, and writes the note; both go through `parseOrderNote` and are compared (items as code|size|qty,
+total, payment). It learns from its misses: each prompt shows the latest 6 misses (chat tail, what it wrote, the admin's
+note) and 2 hits. Nothing is sent or filled from it. Runs on webhook deliveries every 5 min (3 notes: new first, then back
+30 days); owners can run 10 at once (Log tab card "AI สรุปออเดอร์เอง", `POST /api/note-shadow/run`). Off switch: meta_capi
+`note_shadow` = `off`. Known gap: the chat store has no photos, so a model shown only in a picture the customer sent is not seen.
