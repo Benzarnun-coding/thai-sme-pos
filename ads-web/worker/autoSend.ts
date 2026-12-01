@@ -124,6 +124,8 @@ export async function dryList(db: D1Database, limit = 50, prefix = 'auto_send_dr
 
 export const READY_HOURS = 36;
 const SWEEP_EVERY_MIN = 30;
+/** bills moved per step: list pages + 2 requests a bill stay under the 50 a run */
+export const MOVE_MAX = 18;
 
 export interface SweepResult { looked: number; moved: number[]; dry: boolean; error: string | null }
 
@@ -154,14 +156,16 @@ export async function readySweep(env: P365Env & { DB: D1Database }, now = new Da
     await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES ('auto_ready_sweep_dry', ?)").bind(JSON.stringify({ at: now.toISOString(), nos: pick.map((p) => p.no) })).run();
     return { looked: list.length, moved: [], dry: true, error: null };
   }
-  let error: string | null = null;
-  for (let i = 0; i < pick.length; i += 50) {
-    await call(env, 'orders/change_stage.json', { method: 'PUT', body: { orders: pick.slice(i, i + 50).map((p) => p.id), stage: READY_STAGE } }).catch((err) => { error = String(err?.message ?? err); });
+  // One bill per request: a list of 33 ids in one change_stage answered OK and moved none (1 Dec), while one id moves.
+  // Each step stays inside the request budget (MOVE_MAX); the rest go 30 minutes later. Each move is read back.
+  const moved: number[] = []; const failed: { no: number; stage: string | null; error: string | null }[] = [];
+  for (const p of pick.slice(0, MOVE_MAX)) {
+    let error: string | null = null;
+    await call(env, 'orders/change_stage.json', { method: 'PUT', body: { orders: [p.id], stage: READY_STAGE } }).catch((err) => { error = String(err?.message ?? err); });
+    const after = await call<P365Order>(env, `orders/${p.id}.json`).catch(() => null);
+    if (after?.stage === READY_STAGE) moved.push(p.no); else failed.push({ no: p.no, stage: after?.stage ?? null, error });
   }
-  // Read one back: the move is one request for all, so one bill tells whether Page365 took it.
-  const check = await call<P365Order>(env, `orders/${pick[0].id}.json`).catch(() => null);
-  const ok = !error && check?.stage === READY_STAGE;
   await env.DB.prepare('INSERT INTO audit (at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)')
-    .bind(now.toISOString(), 'อัตโนมัติ', ok ? 'bill.ready_sweep' : 'bill.ready_failed', String(pick.length), JSON.stringify({ nos: pick.map((p) => p.no), checked: { no: pick[0].no, stage: check?.stage ?? null, ...trackingOf(check) }, error })).run();
-  return { looked: list.length, moved: ok ? pick.map((p) => p.no) : [], dry: false, error: ok ? null : error ?? `บิล #${pick[0].no} ยังเป็น ${check?.stage ?? '?'}` };
+    .bind(now.toISOString(), 'อัตโนมัติ', failed.length ? 'bill.ready_failed' : 'bill.ready_sweep', String(moved.length), JSON.stringify({ moved, failed, left: Math.max(0, pick.length - MOVE_MAX) })).run();
+  return { looked: list.length, moved, dry: false, error: failed.length ? `ย้ายไม่ได้ ${failed.length} ใบ: ${failed.slice(0, 5).map((f) => `#${f.no} (${f.stage ?? '?'})`).join(', ')}` : null };
 }
