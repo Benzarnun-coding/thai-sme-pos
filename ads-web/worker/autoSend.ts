@@ -113,3 +113,55 @@ export async function dryList(db: D1Database, limit = 50, prefix = 'auto_send_dr
   const { results } = await db.prepare(`SELECT value FROM meta_capi WHERE key LIKE '${prefix}%'`).all<{ value: string }>();
   return results.map((r) => JSON.parse(r.value)).sort((a, b) => String(b.would_at).localeCompare(String(a.would_at))).slice(0, limit);
 }
+
+// ---- the sweep: every summarised bill that is sent goes to เตรียมส่ง ----
+// The move above only covers bills the system itself sent. A warned bill that เนย / อูนิ checked and sent by hand, and
+// the bills sent before the switch went on (1 Dec: 111), stayed in ยังไม่จ่าย, so the 10:00 export from the เตรียมส่ง
+// tab would miss them (Benz 1 Dec: "ทำต่อให้หมด"). At most every 30 minutes (webhook deliveries, own request budget):
+// Page365's order list (50 a page, newest first, a few pages back to READY_HOURS) → bills still `unpaid` that an
+// admin's order note filled (order_notes.fill_order_no) → one change_stage for all of them. Bills an admin opened with no
+// summary are never moved. Same switch as the move (`auto_ready`); dry run records `auto_ready_sweep_dry`.
+
+export const READY_HOURS = 36;
+const SWEEP_EVERY_MIN = 30;
+
+export interface SweepResult { looked: number; moved: number[]; dry: boolean; error: string | null }
+
+/** Which listed bills move: unpaid, and filled from an admin's order note. */
+export function sweepPick(list: { id: number; no: number; stage: string }[], noted: Set<number>): { id: number; no: number }[] {
+  return list.filter((o) => o.stage === 'unpaid' && noted.has(o.no)).map(({ id, no }) => ({ id, no }));
+}
+
+export async function readySweep(env: P365Env & { DB: D1Database }, now = new Date(), opts: { force?: boolean; maxPages?: number } = {}): Promise<SweepResult | null> {
+  const gate = await env.DB.prepare("SELECT value FROM meta_capi WHERE key = 'ready_sweep_at'").first<{ value: string }>().catch(() => null);
+  if (!opts.force && gate && now.getTime() - Date.parse(gate.value) < SWEEP_EVERY_MIN * 60_000) return null;
+  await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES ('ready_sweep_at', ?)").bind(now.toISOString()).run();
+  const since = new Date(now.getTime() - READY_HOURS * 3_600_000);
+  const { results } = await env.DB.prepare('SELECT DISTINCT fill_order_no AS no FROM order_notes WHERE fill_order_no IS NOT NULL AND at >= ?').bind(since.toISOString()).all<{ no: number }>();
+  const noted = new Set(results.map((r) => Number(r.no)));
+  if (!noted.size) return { looked: 0, moved: [], dry: false, error: null };
+  const list: { id: number; no: number; stage: string; created_at: string }[] = [];
+  for (let page = 1; page <= (opts.maxPages ?? 10); page++) {
+    const r = await call<{ orders: { id: number; no: number; stage: string; created_at: string }[] }>(env, `orders.json?page=${page}`);
+    const rows = r?.orders ?? [];
+    list.push(...rows);
+    if (!rows.length || Date.parse(rows[rows.length - 1].created_at) < since.getTime()) break;
+  }
+  const pick = sweepPick(list, noted);
+  const mode = await autoReadyMode(env.DB);
+  if (!pick.length) return { looked: list.length, moved: [], dry: mode === 'dry', error: null };
+  if (mode === 'dry') {
+    await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES ('auto_ready_sweep_dry', ?)").bind(JSON.stringify({ at: now.toISOString(), nos: pick.map((p) => p.no) })).run();
+    return { looked: list.length, moved: [], dry: true, error: null };
+  }
+  let error: string | null = null;
+  for (let i = 0; i < pick.length; i += 50) {
+    await call(env, 'orders/change_stage.json', { method: 'PUT', body: { orders: pick.slice(i, i + 50).map((p) => p.id), stage: READY_STAGE } }).catch((err) => { error = String(err?.message ?? err); });
+  }
+  // Read one back: the move is one request for all, so one bill tells whether Page365 took it.
+  const check = await call<P365Order>(env, `orders/${pick[0].id}.json`).catch(() => null);
+  const ok = !error && check?.stage === READY_STAGE;
+  await env.DB.prepare('INSERT INTO audit (at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)')
+    .bind(now.toISOString(), 'อัตโนมัติ', ok ? 'bill.ready_sweep' : 'bill.ready_failed', String(pick.length), JSON.stringify({ nos: pick.map((p) => p.no), checked: { no: pick[0].no, stage: check?.stage ?? null, ...trackingOf(check) }, error })).run();
+  return { looked: list.length, moved: ok ? pick.map((p) => p.no) : [], dry: false, error: ok ? null : error ?? `บิล #${pick[0].no} ยังเป็น ${check?.stage ?? '?'}` };
+}

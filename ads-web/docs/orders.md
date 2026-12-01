@@ -131,3 +131,7 @@ are not moved. `moveToReady` in `worker/autoSend.ts`: `PUT orders/change_stage.j
   the bill's shipping so it comes to the note's total, with a warning; further above still stops. Mistyped / unknown codes
   still stop: a guessed model is a wrong parcel. Warned bills are never sent by themselves, they go to อูนิ / a person.
 - อูนิ answering customers in the page chat is on อูนิ's side (the app still can't send through Meta).
+Sweep (1 Dec, Benz "ทำต่อให้หมด"): bills sent by hand after a warned fill, and bills sent before the switch, stayed in
+ยังไม่จ่าย. `readySweep` (autoSend.ts), at most every 30 min on webhook deliveries: Page365's order list back 36 h →
+bills still `unpaid` that an admin's order note filled → one `change_stage` to `paid`, one read back, audit
+`bill.ready_sweep`. Bills opened with no summary are never moved. Owners can run it now: `POST /api/order-notes/ready-sweep`.

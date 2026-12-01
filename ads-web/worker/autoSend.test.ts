@@ -62,3 +62,26 @@ test('ready step: once on, a sent bill is moved to paid (เตรียมส�
     assert.deepEqual(a.results.map((r) => r.action), ['bill.sent', 'bill.ready', 'bill.sent', 'bill.ready_failed']);
   } finally { globalThis.fetch = orig; }
 });
+
+test('sweep: only unpaid bills an order note filled move, in one change_stage', async () => {
+  const { sweepPick, readySweep } = await import('./autoSend.ts');
+  assert.deepEqual(sweepPick([{ id: 1, no: 10, stage: 'unpaid' }, { id: 2, no: 11, stage: 'unpaid' }, { id: 3, no: 12, stage: 'draft' }, { id: 4, no: 13, stage: 'paid' }], new Set([10, 12, 13])), [{ id: 1, no: 10 }]);
+  const { d1 } = sqliteD1(schema + `CREATE TABLE order_notes (mid TEXT, at TEXT, fill_order_no INTEGER);`);
+  await d1.prepare("INSERT INTO meta_capi (key, value) VALUES ('auto_ready', 'on')").run();
+  await d1.prepare("INSERT INTO order_notes VALUES ('a', '2026-12-01T05:00:00Z', 10), ('b', '2026-12-01T05:00:00Z', 11)").run();
+  const bodies: any[] = []; let moved = false;
+  const orig = globalThis.fetch;
+  globalThis.fetch = (async (u: any, init: any) => {
+    const s = String(u);
+    if (s.includes('orders.json?page=1')) return new Response(JSON.stringify({ orders: [{ id: 1, no: 10, stage: moved ? 'paid' : 'unpaid', created_at: '2026-12-01T05:01:00Z' }, { id: 2, no: 11, stage: 'draft', created_at: '2026-12-01T05:01:00Z' }, { id: 3, no: 9, stage: 'unpaid', created_at: '2026-11-28T05:01:00Z' }] }));
+    if (s.includes('orders.json?page=')) return new Response(JSON.stringify({ orders: [] }));
+    if (s.includes('change_stage')) { bodies.push(JSON.parse(init.body)); moved = true; return new Response('{}'); }
+    return new Response(JSON.stringify({ id: 1, no: 10, stage: moved ? 'paid' : 'unpaid' }));
+  }) as typeof fetch;
+  try {
+    const r = await readySweep({ DB: d1, P365_COOKIE: 'c' }, new Date('2026-12-01T09:00:00Z'));
+    assert.deepEqual(r?.moved, [10]);
+    assert.deepEqual(bodies, [{ orders: [1], stage: 'paid' }]);
+    assert.equal(await readySweep({ DB: d1, P365_COOKIE: 'c' }, new Date('2026-12-01T09:10:00Z')), null, 'gated 30 min');
+  } finally { globalThis.fetch = orig; }
+});

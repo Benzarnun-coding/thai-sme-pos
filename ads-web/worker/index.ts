@@ -79,7 +79,7 @@ import { digestText, gatherDigest } from './adsDigest.ts';
 import { inboxStep } from './teamInbox.ts';
 import * as brain from './brain.ts';
 import { closeCase as closeBillCase, keyMatches, readClose, recentClosed } from './caseDone.ts';
-import { autoReadyMode, autoSendMode, dryList as autoSendDry, WAIT_MIN as AUTO_SEND_WAIT } from './autoSend.ts';
+import { autoReadyMode, autoSendMode, readySweep, dryList as autoSendDry, WAIT_MIN as AUTO_SEND_WAIT } from './autoSend.ts';
 import { nameHashes, pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
 import { BadRequest, validateWebCost, validateCampaignSetting, validateSection, validateSettings, validateStage } from './validate.ts';
 
@@ -1351,6 +1351,11 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   if (path === '/api/studio/image-ai' && method === 'GET') return json(await imageAi.imageAiStatus(await imageAi.withOpenAiKey(env)));
   // Bills sent to the customer by themselves (worker/autoSend.ts): mode + the dry run's list; owners switch it.
   if (path === '/api/order-notes/auto-send' && method === 'GET') return json({ mode: await autoSendMode(env.DB), wait_min: AUTO_SEND_WAIT, dry: await autoSendDry(env.DB), ready_mode: await autoReadyMode(env.DB), ready_dry: await autoSendDry(env.DB, 50, 'auto_ready_dry:') });
+  // Every summarised bill still ยังไม่จ่าย → เตรียมส่ง now (autoSend.ts readySweep; normally every 30 min). Owners.
+  if (path === '/api/order-notes/ready-sweep' && method === 'POST') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    return json(await readySweep(env as any, new Date(), { force: true }));
+  }
   // Sent bills → เตรียมส่ง (worker/autoSend.ts moveToReady); owners switch it.
   if (path === '/api/order-notes/auto-ready' && method === 'POST') {
     if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');

@@ -4,7 +4,7 @@
 // name, the bill number and the reasons, for a person. The bill stays a draft: an admin still opens it in
 // Page365 and presses "ส่งบิล". Switch: meta_capi key auto_fill (on/off), on the settings page.
 
-import { autoSendStep, queueSend } from './autoSend.ts';
+import { autoSendStep, queueSend, readySweep } from './autoSend.ts';
 import { askTambon } from './tambonAsk.ts';
 import { audit } from './db.ts';
 import { DISCORD_PERSONA } from '../../ads-engine/src/notify.ts';
@@ -289,6 +289,7 @@ export async function sweepNotes(env: AutoEnv, opts: { force?: boolean } = {}): 
   if (!opts.force && last && Date.now() - Date.parse(last.value) < 5 * 60_000) return null;
   await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES ('fill_sweep_at', ?)").bind(new Date().toISOString()).run();
   await autoSendStep(env).catch((err) => console.error('auto send', err));
+  await readySweep(env).catch((err) => console.error('ready sweep', err));
   const from = new Date(Math.max(Date.now() - 86_400_000, Date.parse(SWEEP_FROM))).toISOString();
   const to = new Date(Date.now() - 3 * 60_000).toISOString();
   // Notes the parser missed when they came in ("โอน349kb … 2ตัว", 15 Oct) are read again from the stored chat
