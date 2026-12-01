@@ -146,6 +146,18 @@ async function findVariant(env: P365Env, it: NoteItem, cache: Map<string, { prod
   return { productId: prod.productId, variant: v ?? null, sizes };
 }
 
+/**
+ * A model not found: the models Page365 has with the same root ("801/12/3" → 801/1, 801/2, 801/3), so อูนิ or a person
+ * can fix the note in one look (Max PR #54). Never used to fill: a guessed model would be a wrong parcel.
+ */
+export async function nearModels(env: P365Env, code: string): Promise<string[]> {
+  const root = code.split(/[/-]/)[0].replace(/^[A-Z](?=\d)/i, '');
+  if (root.length < 2) return [];
+  const r = await call<{ products: { name: string }[] }>(env, `products.json?for_browser=true&page=1&search=${encodeURIComponent(root)}`).catch(() => null);
+  const names = (r?.products ?? []).map((p) => p.name.trim().split(/\s+/)[0]).filter((n) => n.toUpperCase().startsWith(root.toUpperCase()));
+  return [...new Set(names)].slice(0, 6);
+}
+
 /** The customer's messages that mention a size ("เอว31ทุกตัว"), phone numbers and long numbers removed. */
 export function sizeLines(messages: { own?: boolean; message?: string | null }[]): string[] {
   return messages
@@ -308,7 +320,11 @@ export async function planFill(env: FillEnv, note: { psid: string; at: string; t
     }
     const hit = found?.variant ? { productId: found.productId, variant: found.variant } : null;
     const what = `${it.code}${it.colour ? ` สี${it.colour}` : ''}${soldAs ? ` (ตัวแทนของ ${soldAs})` : ''}`;
-    if (!found) problems.push(it.colour ? `ไม่พบ ${what} ใน Page365 (ชื่อสีไม่ตรงกับในร้าน — บอกเบนซ์ให้เพิ่มชื่อสีนี้)` : `ไม่พบรุ่น ${what} ใน Page365`);
+    if (!found && it.colour) problems.push(`ไม่พบ ${what} ใน Page365 (ชื่อสีไม่ตรงกับในร้าน — บอกเบนซ์ให้เพิ่มชื่อสีนี้)`);
+    else if (!found) {
+      const near = await nearModels(env, it.code);
+      problems.push(`ไม่พบรุ่น ${what} ใน Page365${near.length ? ` — รุ่นที่มี: ${near.join(', ')} (พิมพ์ผิดหรือเปล่า?)` : ''}`);
+    }
     else if (!hit) { problems.push(it.size ? `${what} ไม่มีไซส์ ${it.size} — รุ่นนี้มี ${found.sizes.join(', ')} · ต้องถามลูกค้าใหม่` : `${what} ไม่ได้ระบุไซส์ — รุ่นนี้มี ${found.sizes.join(', ')}`); missingSize = true; }
     // Short or negative stock: a warning, not a stop (Benz 2026-12-01 "เอาแบบที่ make sense", Max PR #54): Page365's
     // stock is often wrong (3014-PK-NR-32 at −54) and the shop ships anyway; the bill is filled, a person checks it, and a

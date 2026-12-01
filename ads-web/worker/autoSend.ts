@@ -54,6 +54,13 @@ export function holdReason(q: Queued, now: P365Order): string | null {
 
 export interface SendResult { no: number; sent: boolean; dry: boolean; why: string | null; ready?: 'moved' | 'failed' | 'dry' }
 
+/** Whatever the bill says about its parcel (tracking number etc.), to see whether Page365 makes one on this move. */
+export function trackingOf(o: unknown): Record<string, string | number | boolean> {
+  const out: Record<string, string | number | boolean> = {};
+  for (const [k, v] of Object.entries((o ?? {}) as Record<string, unknown>)) if (/track|parcel|shipment|courier/i.test(k) && v != null && typeof v !== 'object') out[k] = v as string;
+  return out;
+}
+
 /** A bill just sent → เตรียมส่ง (or the dry run's record). */
 export async function moveToReady(env: P365Env & { DB: D1Database }, q: Queued, mode: 'on' | 'dry', now: Date): Promise<'moved' | 'failed' | 'dry'> {
   if (mode === 'dry') {
@@ -65,7 +72,7 @@ export async function moveToReady(env: P365Env & { DB: D1Database }, q: Queued, 
   const after = await call<P365Order>(env, `orders/${q.id}.json`).catch(() => null);
   const ok = after?.stage === READY_STAGE;
   await env.DB.prepare('INSERT INTO audit (at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)')
-    .bind(now.toISOString(), 'อัตโนมัติ', ok ? 'bill.ready' : 'bill.ready_failed', String(q.no), JSON.stringify({ stage: after?.stage ?? null, error })).run();
+    .bind(now.toISOString(), 'อัตโนมัติ', ok ? 'bill.ready' : 'bill.ready_failed', String(q.no), JSON.stringify({ stage: after?.stage ?? null, error, ...trackingOf(after) })).run();
   return ok ? 'moved' : 'failed';
 }
 
