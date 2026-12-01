@@ -34,7 +34,9 @@ export const SYSTEM = `คุณคือแอดมินร้านกาง
 - บรรทัดจ่ายเงิน: "cod<ยอด>" สำหรับเก็บปลายทาง หรือ "โอน<ยอด>" สำหรับโอน  เช่น "cod349" "โอน549"
 - ยอดคือยอดที่ลูกค้าจ่ายจริงตามโปรที่ร้านเสนอในแชท ปลายทางมักแพงกว่าโอน 50
 - รหัสรุ่นต้องมาจากรายการสินค้าที่ให้ (สีเป็นตัวกำหนดรหัส เช่น 501/1 มิดไนท์ 501/2 กรม 501/3 ดำ) ถ้ารูปที่ลูกค้าเห็นมาจากแคมเปญ ให้ดูชื่อแคมเปญ
-- ถ้าลูกค้ายังไม่ได้ตกลงซื้อชัด ให้ summary เป็นค่าว่าง
+- ลูกค้าในแชทนี้สั่งซื้อแล้ว (แอดมินกำลังจะพิมพ์สรุป) ให้เขียนสรุปเสมอ เลือกสิ่งที่น่าจะใช่ที่สุดจากแชท ถ้าไม่แน่ใจให้ confident = false
+- ถ้าลูกค้าไม่ได้บอกว่าโอน ให้ถือเป็นเก็บปลายทาง (cod) ร้านส่วนใหญ่เป็น cod ยอดใช้ราคาโปรที่ร้านพิมพ์ในแชท (เช่น "3 ตัว 599")
+- ร้านอาจส่งรุ่นแทนรุ่นในชื่อแคมเปญ (ดูหัวข้อ "รุ่นแทน") และให้ใช้รหัสจาก "รหัสที่แอดมินใช้บ่อย" เมื่อชื่อในแชทเป็นชื่อเล่น
 - ข้อความ [ที่อยู่] [ตัวเลข] [ชื่อ] คือข้อมูลที่ถูกปิดไว้ ไม่ต้องใส่ในสรุป
 ตอบเป็น JSON ตาม schema เท่านั้น`;
 
@@ -61,6 +63,7 @@ export function compareNotes(admin: ParsedNote | null, ai: ParsedNote | null): {
 /** Model roots in play: from the campaign name and codes written in the chat ("501/1" → 501, "D02" → D02). */
 export function rootsOf(texts: string[]): string[] {
   const strong = new Set<string>(), weak = new Set<string>();
+  for (const t of texts) for (const m of t.matchAll(/\b([A-Z]{2,5})-\d{1,3}\b/gi)) strong.add(m[1].toUpperCase()); // "ORI-01" → ORI
   for (const t of texts) for (const m of t.matchAll(/\b([A-Z]{0,4}\d{1,4})([/-][A-Z0-9]+)?\b/gi)) {
     const r = m[1].toUpperCase();
     if (/^\d{1,2}$/.test(r)) continue; // a size or a count, not a model
@@ -79,10 +82,26 @@ async function contextFor(db: D1Database, n: NoteRow): Promise<{ chat: ChatLine[
   const roots = rootsOf([campaign ?? '', ...chat.map((c) => c.text ?? '')]);
   const catalog: string[] = [];
   for (const r of roots) {
-    const rows = (await db.prepare(`SELECT code, name, min(price) price FROM catalog WHERE upper(code) = ? OR upper(code) LIKE ? GROUP BY code LIMIT 12`).bind(r, `${r}/%`).all<{ code: string; name: string; price: number | null }>()).results;
+    const rows = (await db.prepare(`SELECT code, name, min(price) price FROM catalog WHERE upper(code) = ? OR upper(code) LIKE ? OR upper(code) LIKE ? GROUP BY code LIMIT 12`).bind(r, `${r}/%`, `${r}-%`).all<{ code: string; name: string; price: number | null }>()).results;
     for (const x of rows) catalog.push(`${x.code}: ${x.name}${x.price ? ` (ราคาตั้ง ${x.price})` : ''}`);
   }
   return { chat, campaign, catalog };
+}
+
+/** Shared by every note of a step: the codes admins wrote most in the last 7 days (with catalog names) and the substitutes. */
+export async function shopContext(db: D1Database, at: string): Promise<{ frequent: string[]; subs: string[] }> {
+  const from = new Date(Date.parse(at) - 7 * 86_400_000).toISOString();
+  const notes = (await db.prepare('SELECT text FROM order_notes WHERE at >= ? AND at < ? ORDER BY at DESC LIMIT 600').bind(from, at).all<{ text: string }>()).results;
+  const count = new Map<string, number>();
+  for (const n of notes) for (const i of parseOrderNote(n.text)?.items ?? []) count.set(i.code.toUpperCase(), (count.get(i.code.toUpperCase()) ?? 0) + i.qty);
+  const top = [...count].sort((a, b) => b[1] - a[1]).slice(0, 40).map(([c]) => c);
+  const frequent: string[] = [];
+  for (const c of top) {
+    const x = await db.prepare('SELECT name FROM catalog WHERE upper(code) = ? LIMIT 1').bind(c).first<{ name: string }>().catch(() => null);
+    frequent.push(x?.name ? x.name : c);
+  }
+  const subs = (await db.prepare('SELECT code, sub FROM substitutes').all<{ code: string; sub: string }>().catch(() => ({ results: [] as { code: string; sub: string }[] }))).results.map((r) => `${r.code} → ส่ง ${r.sub}`);
+  return { frequent, subs };
 }
 
 /** The latest misses (and a few hits) as worked examples: what the chat ended with, what the AI wrote, what was right. */
@@ -96,13 +115,16 @@ export async function lessons(db: D1Database, before: string, limit = 6): Promis
   return out.join('\n\n');
 }
 
-export async function shadowOne(env: ShadowEnv, n: NoteRow, kind: 'live' | 'backfill', now = new Date()): Promise<{ all_ok: boolean; ai: string }> {
+export async function shadowOne(env: ShadowEnv, n: NoteRow, kind: 'live' | 'backfill', now = new Date(), shop?: { frequent: string[]; subs: string[] }): Promise<{ all_ok: boolean; ai: string }> {
   const ctx = await contextFor(env.DB, n);
+  const sc = shop ?? await shopContext(env.DB, n.at);
   const learned = await lessons(env.DB, n.at);
   const user = [
     learned ? `## เรียนจากครั้งก่อน\n${learned}` : '',
     `## แคมเปญที่ลูกค้ากดมา\n${ctx.campaign ?? '(ไม่ทราบ)'}`,
-    `## สินค้าที่เกี่ยวข้อง\n${ctx.catalog.join('\n') || '(ไม่พบ ใช้รหัสตามที่คุยในแชท)'}`,
+    `## สินค้าที่เกี่ยวข้อง\n${ctx.catalog.join('\n') || '(ไม่พบจากชื่อแคมเปญ ดูรหัสที่แอดมินใช้บ่อย)'}`,
+    `## รหัสที่แอดมินใช้บ่อย 7 วันล่าสุด\n${sc.frequent.join('\n')}`,
+    sc.subs.length ? `## รุ่นแทน (ชื่อในแคมเปญ → รุ่นที่ร้านส่งจริง)\n${sc.subs.join('\n')}` : '',
     `## แชท (เก่า → ใหม่)\n${chatText(ctx.chat) || '(ไม่มีแชทที่เก็บไว้)'}`,
     'เขียนบรรทัดสรุปออเดอร์ของแชทนี้',
   ].filter(Boolean).join('\n\n');
@@ -131,8 +153,9 @@ export async function shadowStep(env: ShadowEnv, opts: { force?: boolean; n?: nu
   const live = (await env.DB.prepare(`SELECT mid, psid, at, text FROM order_notes o WHERE at >= ? AND NOT EXISTS (SELECT 1 FROM note_shadow s WHERE s.mid = o.mid) ORDER BY at DESC LIMIT ?`).bind(recent, n).all<NoteRow>()).results;
   const back = live.length >= n ? [] : (await env.DB.prepare(`SELECT mid, psid, at, text FROM order_notes o WHERE at >= ? AND at < ? AND NOT EXISTS (SELECT 1 FROM note_shadow s WHERE s.mid = o.mid) ORDER BY at DESC LIMIT ?`).bind(since, recent, n - live.length).all<NoteRow>()).results;
   let done = 0, ok = 0;
+  const shop = live.length || back.length ? await shopContext(env.DB, (live[0] ?? back[0]).at) : undefined;
   for (const [row, kind] of [...live.map((r) => [r, 'live'] as const), ...back.map((r) => [r, 'backfill'] as const)]) {
-    const r = await shadowOne(env, row, kind, now).catch((err) => { console.error('shadow', row.mid, err?.message ?? err); return null; });
+    const r = await shadowOne(env, row, kind, now, shop).catch((err) => { console.error('shadow', row.mid, err?.message ?? err); return null; });
     if (r) { done++; if (r.all_ok) ok++; }
   }
   return { done, ok };

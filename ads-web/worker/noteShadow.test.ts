@@ -16,6 +16,7 @@ test('compare: same items in any order and the same total/payment match; a size 
 
 test('roots: codes before bare numbers, sizes left out', () => {
   assert.deepEqual(rootsOf(['501/1 32 3 ตัว 599', 'D02 เอว 29']), ['501', 'D02', '599']);
+  assert.ok(rootsOf(['ORI-01 34']).includes('ORI'));
 });
 
 test('chat text: who said it, time, photos', () => {
