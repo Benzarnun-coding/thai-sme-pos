@@ -52,11 +52,12 @@ test('plan: finds the customer\'s draft, prices from Page365, the promo gap as d
   assert.deepEqual(plan.problems, []);
 });
 
-test('plan: out of stock, unknown size, a total above list price and a transfer note on a COD draft all stop it', async () => {
+test('plan: unknown size and a transfer note on a COD draft stop it; short stock is a warning', async () => {
   fakePage365();
   const plan = await planFill(env, { psid: 'u1', at: '2026-10-15T05:01:00.000Z', text: '501/1 32\n501/2 36\nโอน 999' });
-  // out of stock, size not made, COD mismatch — the total isn't judged while a line is missing
-  assert.equal(plan.problems.length, 3, plan.problems.join(' | '));
+  // size not made, COD mismatch — the total isn't judged while a line is missing; short stock only warns (1 Dec)
+  assert.equal(plan.problems.length, 2, plan.problems.join(' | '));
+  assert.ok(plan.warnings.some((w) => w.includes('ไม่พอ')));
   const none = await planFill(env, { psid: 'nobody', at: '2026-10-15T05:01:00.000Z', text: '501/1 30\ncod 249' });
   assert.equal(none.order, null);
 });
@@ -258,10 +259,11 @@ test('ตัวแทน: note says 801/1, bill gets 501/1 at 801/1\'s price, na
   assert.equal(plan2.lines[0].price, 199);
   assert.ok(plan2.notes?.some((n) => n.includes('ไม่พบราคา 777/1')));
 
-  // No substitute set: 801/1 itself (out of stock → stopped as before).
+  // No substitute set: 801/1 itself (out of stock → filled with a warning since 1 Dec).
   const plain = await planFill(env, { psid: 'u1', at: '2026-10-15T05:01:00.000Z', text: '801/1 30\ncod 299' }, { readAddress: false, substitutes: new Map() });
   assert.equal(plain.lines[0].sku, '8011-PK-BL-30');
-  assert.ok(plain.problems.some((p) => p.includes('ไม่พอ')));
+  assert.ok(plain.warnings.some((p) => p.includes('ไม่พอ')));
+  assert.ok(!plain.problems.some((p) => p.includes('ไม่พอ')));
 });
 
 test('ตัวแทน: an admin-filled draft with the substitute counts as holding the note', () => {
@@ -288,4 +290,15 @@ test('missing ตำบล: picked from a village name the customer typed, kept 
   assert.equal(b.subdistrict, '');
   assert.deepEqual(w2, ['ที่อยู่: ไม่มีตำบล/แขวง']);
   assert.equal(fillTambon({ ...base, subdistrict: 'ไสไทย' }, [], ['อ่าวนาง']).subdistrict, 'ไสไทย', 'a ตำบล already there is never changed');
+});
+
+test('a total a little above list price + shipping is filled with the extra as shipping (warned); far above still stops', async () => {
+  fakePage365();
+  const near = await planFill(env, { psid: 'u1', at: '2026-10-15T05:01:00.000Z', text: '501/1 30\ncod 309' }, { readAddress: false });
+  assert.deepEqual(near.problems, []);
+  assert.equal(near.discount, 0);
+  assert.equal(near.subtotal + near.shipping, 309);
+  assert.ok(near.warnings.some((w) => w.includes('ใส่ส่วนเกินเป็นค่าส่ง')));
+  const far = await planFill(env, { psid: 'u1', at: '2026-10-15T05:01:00.000Z', text: '501/1 30\ncod 999' }, { readAddress: false });
+  assert.ok(far.problems.some((p) => p.includes('สูงกว่าราคาสินค้า')));
 });

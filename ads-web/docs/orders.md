@@ -126,5 +126,8 @@ are not moved. `moveToReady` in `worker/autoSend.ts`: `PUT orders/change_stage.j
   candidate's name is in the address or the customer's own messages → it goes in, audit `fill.tambon_guess` (name, how,
   candidates). The bill keeps a warning ("ระบบใส่ตำบล … ให้เอง — ช่วยเช็กก่อนส่ง"), so a person checks it and it is never
   sent by itself (27 Oct: 15 of 216 picked, 3 wrong). No pick → as before. Web search for a ตำบล is not built.
-- Not built, waiting for Benz: fixing stopped bills without a person (stock short/negative, note total above list price +
-  shipping, mistyped codes) and อูนิ answering customers in the page chat (that is on อูนิ's side; the app still can't send).
+- Stopped bills, decided 1 Dec (Benz: "เอาแบบที่ make sense"): Page365 stock short or negative → filled with a warning
+  (its stock is often wrong); a note total up to `SURPLUS_MAX` (120) above list price + shipping → filled with the extra as
+  the bill's shipping so it comes to the note's total, with a warning; further above still stops. Mistyped / unknown codes
+  still stop: a guessed model is a wrong parcel. Warned bills are never sent by themselves, they go to อูนิ / a person.
+- อูนิ answering customers in the page chat is on อูนิ's side (the app still can't send through Meta).

@@ -310,7 +310,10 @@ export async function planFill(env: FillEnv, note: { psid: string; at: string; t
     const what = `${it.code}${it.colour ? ` สี${it.colour}` : ''}${soldAs ? ` (ตัวแทนของ ${soldAs})` : ''}`;
     if (!found) problems.push(it.colour ? `ไม่พบ ${what} ใน Page365 (ชื่อสีไม่ตรงกับในร้าน — บอกเบนซ์ให้เพิ่มชื่อสีนี้)` : `ไม่พบรุ่น ${what} ใน Page365`);
     else if (!hit) { problems.push(it.size ? `${what} ไม่มีไซส์ ${it.size} — รุ่นนี้มี ${found.sizes.join(', ')} · ต้องถามลูกค้าใหม่` : `${what} ไม่ได้ระบุไซส์ — รุ่นนี้มี ${found.sizes.join(', ')}`); missingSize = true; }
-    else if (hit.variant.stockable !== false && hit.variant.available < it.qty) problems.push(`${hit.variant.code ?? it.code} เหลือ ${hit.variant.available} ตัว ไม่พอ ${it.qty}`);
+    // Short or negative stock: a warning, not a stop (Benz 2026-12-01 "เอาแบบที่ make sense", Max PR #54): Page365's
+    // stock is often wrong (3014-PK-NR-32 at −54) and the shop ships anyway; the bill is filled, a person checks it, and a
+    // warned bill is never sent by itself.
+    else if (hit.variant.stockable !== false && hit.variant.available < it.qty) warnings.push(`${hit.variant.code ?? it.code} ใน Page365 เหลือ ${hit.variant.available} ตัว ไม่พอ ${it.qty} — ใส่บิลแล้ว ช่วยเช็กว่ามีของจริง`);
     if (found) for (const z of found.sizes) made.add(z);
     lines.push({ code: it.code, ...(soldAs ? { sold_as: soldAs } : {}), size: it.size, qty: it.qty, product_id: hit?.productId ?? null, variant_id: hit?.variant.id ?? null, sku: hit?.variant.code ?? null, price: hit ? soldPrice ?? hit.variant.price : null, available: hit?.variant.available ?? null });
   }
@@ -321,10 +324,17 @@ export async function planFill(env: FillEnv, note: { psid: string; at: string; t
 
   const allFound = lines.every((l) => l.price != null);
   const subtotal = lines.reduce((t, l) => t + (l.price ?? 0) * l.qty, 0);
-  const shipping = parsed.payment === 'cod' ? COD_FEE : 0;
+  let shipping = parsed.payment === 'cod' ? COD_FEE : 0;
   const total = parsed.total;
-  const discount = total == null ? 0 : subtotal + shipping - total;
+  let discount = total == null ? 0 : subtotal + shipping - total;
   if (total == null) problems.push('ไม่มียอดรวมในบรรทัดสรุป');
+  // The note's total is the price (Benz 20 Oct). A total up to SURPLUS_MAX above list price + shipping (sizes 38+ at
+  // +60 a piece, a fee the admin added) is filled with the extra as shipping so the bill comes to the note's total
+  // (Benz 2026-12-01 "เอาแบบที่ make sense", Max PR #54); a warning keeps it for a person. Bigger gaps still stop.
+  else if (allFound && discount < 0 && -discount <= SURPLUS_MAX) {
+    warnings.push(`ยอด ${total} สูงกว่าราคาสินค้า + ค่าส่ง (${subtotal + shipping}) ${-discount} บาท — ใส่ส่วนเกินเป็นค่าส่งให้ยอดตรงสรุปแล้ว ช่วยเช็ก`);
+    shipping -= discount; discount = 0;
+  }
   else if (allFound && discount < 0) problems.push(`ยอด ${total} สูงกว่าราคาสินค้า + ค่าส่ง (${subtotal + shipping}) — ราคาไม่ตรงโปร`);
   // Promos at list price run to ~60% off (1 × 369 for 199 COD, 3 × 369 for 549); beyond 70% the total is likely mistyped.
   else if (allFound && discount > subtotal * 0.7) problems.push(`ส่วนลด ${discount} เกิน 70% ของราคาสินค้า — เช็กยอดอีกครั้ง`);
@@ -412,6 +422,9 @@ export function validAddress(a: unknown): PlanAddress | null {
  * reads it back and checks the items and total. `address` is what the admin saw (and may have corrected) on screen;
  * without it the address is read again. Warnings don't stop a single fill — the person has seen them.
  */
+/** Most a note's total may sit above list price + shipping and still be filled (the gap goes on shipping). */
+export const SURPLUS_MAX = 120;
+
 export async function applyFill(env: FillEnv, note: { psid: string; at: string; text: string }, opts: { address?: unknown; allowWarnings?: boolean; plan?: FillPlan } = {}): Promise<{ plan: FillPlan; order: P365Order }> {
   const given = validAddress(opts.address);
   const plan = opts.plan ?? await planFill(env, note, { readAddress: !given });
