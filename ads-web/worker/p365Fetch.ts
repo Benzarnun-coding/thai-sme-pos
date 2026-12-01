@@ -29,8 +29,17 @@ export const DRY_KEY = 'p365_fetch_dry';
 export const STEP_BUDGET = 40;
 const PAGE_SIZE = 50;
 const MAX_PAGES = 30;
-/** Stages that are not sales in the team's "รวม" sheet. */
-export const SKIP_STAGES = new Set(['draft', 'voided', 'expired']);
+/** Stages that are never sales. */
+export const SKIP_STAGES = new Set(['voided', 'expired']);
+/**
+ * A draft counts when it holds the order (items and a total): since 30 Nov the system fills every draft from the
+ * admin's order note and sends the clean ones itself, so at the 08:00 fetch most of yesterday's orders were still
+ * drafts (1 Dec: 161 of ~210 left out, 53 orders counted — the morning rules cut 11 budgets and paused 7 on it).
+ * The team's "รวม" export left drafts out because it was taken late morning, after the admins had sent the bills.
+ * An empty draft (opened, nothing in it) is still left out.
+ */
+export const countsAsSale = (d: { stage: string; total: number | string; items?: unknown[] | null }) =>
+  !SKIP_STAGES.has(d.stage) && (d.stage !== 'draft' || ((d.items?.length ?? 0) > 0 && Number(d.total) > 0));
 
 export interface ListOrder { id: number; no: number; stage: string; created_at: string }
 export interface DetailOrder {
@@ -148,7 +157,7 @@ export async function step(job: FetchJob, deps: StepDeps, budget = STEP_BUDGET):
       used++;
       job.pending.shift();
       // A bill can move between steps; the stage is checked again on the full bill.
-      if (SKIP_STAGES.has(d.stage)) { job.excluded.push({ no: d.no, stage: d.stage }); continue; }
+      if (!countsAsSale(d)) { job.excluded.push({ no: d.no, stage: d.stage === 'draft' ? 'draft (ว่าง)' : d.stage }); continue; }
       if (bkkDay(d.created_at) !== job.date) continue;
       if (!job.orders.some((o) => o.order_no === String(d.no))) job.orders.push(toUploaded(d));
     }
@@ -170,12 +179,14 @@ export async function step(job: FetchJob, deps: StepDeps, budget = STEP_BUDGET):
       const want = [...new Set(job.orders.filter((o) => o.psid && !o.name_hash).map((o) => o.psid!))];
       const stored = await deps.storedHashes(want);
       const rest = want.filter((p) => !stored.has(p));
-      const looked = rest.length && budget - used >= 2 ? await deps.lookupHashes(rest, budget - used) : new Map<string, string>();
+      // No room left in this step to ask Meta: try the names next step instead of giving up on them.
+      const canLook = budget - used >= 2;
+      const looked = rest.length && canLook ? await deps.lookupHashes(rest, budget - used) : new Map<string, string>();
       used += Math.min(rest.length * 2, Math.max(0, budget - used));
       for (const o of job.orders) if (o.psid) o.name_hash = stored.get(o.psid) ?? looked.get(o.psid) ?? o.name_hash ?? null;
       const left = rest.filter((p) => !looked.has(p));
       // Whatever Meta couldn't name in this step is tried once more next step, then left without a hash.
-      if (!left.length || job.steps > 12 || looked.size === 0) {
+      if (!left.length || job.steps > 12 || (canLook && looked.size === 0)) {
         for (const o of job.orders) delete o.psid;
         job.phase = 'ready';
       }

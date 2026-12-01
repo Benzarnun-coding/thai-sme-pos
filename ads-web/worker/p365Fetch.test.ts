@@ -1,15 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compareDay, manualFileFor, newJob, orderCost, sortPage, step, toUploaded, AUTO_BY, type DetailOrder, type ListOrder, type StepDeps } from './p365Fetch.ts';
+import { compareDay, countsAsSale, manualFileFor, newJob, orderCost, sortPage, step, toUploaded, AUTO_BY, type DetailOrder, type ListOrder, type StepDeps } from './p365Fetch.ts';
 import { normaliseOrders } from './p365.ts';
 
 const bill = (id: number, created_at: string, stage = 'unpaid'): ListOrder => ({ id, no: 35000 + id, stage, created_at });
 
-test('sortPage keeps the day, leaves drafts/voided/expired out, and stops once a page is older than the day', () => {
+test('sortPage keeps the day (drafts too: read in full to see if they hold an order), leaves voided/expired out, and stops once a page is older than the day', () => {
   const page = [bill(5, '2026-11-30T01:00:00Z'), bill(4, '2026-11-29T13:00:00Z'), bill(3, '2026-11-29T05:00:00Z', 'draft'), bill(2, '2026-11-29T04:00:00Z', 'voided'), bill(1, '2026-11-28T16:59:00Z')];
   const r = sortPage('2026-11-29', page);
-  assert.deepEqual(r.take.map((o) => o.id), [4]);
-  assert.deepEqual(r.skip.map((o) => o.stage), ['draft', 'voided']);
+  assert.deepEqual(r.take.map((o) => o.id), [4, 3]);
+  assert.deepEqual(r.skip.map((o) => o.stage), ['voided']);
   assert.equal(r.more, false); // fewer than 50: last page
   const full = Array.from({ length: 50 }, (_, i) => bill(100 + i, '2026-11-28T10:00:00Z'));
   assert.equal(sortPage('2026-11-29', full).more, false); // a whole page older than the day
@@ -60,7 +60,8 @@ test('a step keeps to its request budget and the job runs list → detail → co
       if (path.startsWith('orders.json')) return { orders: path.endsWith('page=1') ? list : [] } as T;
       if (path.startsWith('products/')) return { variants: [{ id: 11, cost: 110 }] } as T;
       const id = Number(path.match(/orders\/(\d+)/)![1]);
-      return { ...detail, id, no: 35000 + id, created_at: list.find((o) => o.id === id)!.created_at, customer_fbid: `P${id}` } as T;
+      const l = list.find((o) => o.id === id)!;
+      return { ...detail, id, no: 35000 + id, stage: l.stage, created_at: l.created_at, customer_fbid: `P${id}`, items: id === 2 ? [] : detail.items } as T;
     },
     storedHashes: async (ps) => new Map(ps.filter((p) => p === 'P1').map((p) => [p, 'stored-h'])),
     lookupHashes: async (ps) => new Map(ps.map((p) => [p, `meta-${p}`])),
@@ -73,7 +74,7 @@ test('a step keeps to its request budget and the job runs list → detail → co
   assert.equal(job.phase, 'ready');
   assert.equal(job.error, null);
   assert.deepEqual(job.orders.map((o) => o.order_no).sort(), ['35001', '35003']);
-  assert.deepEqual(job.excluded, [{ no: 35002, stage: 'draft' }]);
+  assert.deepEqual(job.excluded, [{ no: 35002, stage: 'draft (ว่าง)' }]);
   assert.deepEqual(job.orders.map((o) => o.cost), [220, 220]);
   assert.deepEqual(Object.fromEntries(job.orders.map((o) => [o.order_no, o.name_hash])), { '35001': 'stored-h', '35003': 'meta-P3' });
   assert.ok(job.orders.every((o) => !('psid' in o)), 'PSIDs are dropped once hashed');
@@ -106,4 +107,13 @@ test('a file a person uploaded wins over the system fetch', () => {
   assert.equal(manualFileFor(null), false);
   assert.equal(manualFileFor(AUTO_BY), false);
   assert.equal(manualFileFor('ken@example.com'), true);
+});
+
+test('a draft that holds the order is a sale; an empty draft, a voided or an expired bill is not (1 Dec: 161 filled drafts were left out)', () => {
+  assert.equal(countsAsSale({ stage: 'draft', total: 549, items: [{}] }), true);
+  assert.equal(countsAsSale({ stage: 'draft', total: 0, items: [] }), false);
+  assert.equal(countsAsSale({ stage: 'draft', total: 549, items: [] }), false);
+  assert.equal(countsAsSale({ stage: 'unpaid', total: 549, items: [{}] }), true);
+  assert.equal(countsAsSale({ stage: 'voided', total: 549, items: [{}] }), false);
+  assert.equal(countsAsSale({ stage: 'expired', total: 549, items: [{}] }), false);
 });
