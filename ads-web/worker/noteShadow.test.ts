@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chatText, compareNotes, rootsOf } from './noteShadow.ts';
+import { chatText, compareNotes, noteFrom, rootsOf } from './noteShadow.ts';
 import { parseOrderNote } from './orderNotes.ts';
 
 test('compare: same items in any order and the same total/payment match; a size or total off does not', () => {
@@ -21,4 +21,11 @@ test('roots: codes before bare numbers, sizes left out', () => {
 
 test('chat text: who said it, time, photos', () => {
   assert.equal(chatText([{ at: '2026-12-01T04:08:00Z', from_page: 0, text: 'เอว29นิ้ว', attachments: null }, { at: '2026-12-01T04:09:00Z', from_page: 1, text: null, attachments: 'image' }]), 'ลูกค้า 04:08: เอว29นิ้ว\nร้าน 04:09:  [ส่งรูป]');
+});
+
+test('the note is built from fields and reads back the same', () => {
+  const t = noteFrom({ items: [{ code: 'ORI-01', size: '30', qty: 2 }, { code: 'ORI-05', size: '30', qty: 1 }], payment: 'cod', total: 449 });
+  assert.equal(t, 'ORI-01 30 2ตัว\nORI-05 30\ncod449');
+  assert.equal(compareNotes(parseOrderNote('ORI-01  30  2\nORI-05  30\ncod 449'), parseOrderNote(t)).all_ok, true);
+  assert.equal(noteFrom({ items: [], payment: 'cod', total: 0 }), '');
 });

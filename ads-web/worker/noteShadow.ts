@@ -22,11 +22,21 @@ const BACKFILL_DAYS = 30;
 
 export interface ShadowEnv { DB: D1Database; ANTHROPIC_API_KEY?: string; ANTHROPIC_WORKSPACE_ID?: string; SHADOW_MODEL?: string }
 
+// Fields, not free text: the note is built from them (the first run wrote "ORI-01 34 ORI-02 34 cod399" on one line, or the
+// payment line in the middle, which the parser can't read even when the content was right).
 const Out = z.object({
-  summary: z.string().describe('the order note exactly as the admin would type it; empty string if the customer has not ordered yet'),
+  items: z.array(z.object({ code: z.string().describe('model code exactly as in the product list, e.g. 501/1, ORI-02, D02'), size: z.string().describe('waist size number, or S/M/L/XL/F'), qty: z.number().int() })),
+  payment: z.enum(['cod', 'transfer']),
+  total: z.number().describe('what the customer pays in baht'),
   confident: z.boolean().describe('true only if models, sizes, quantities, payment and total are all clear from the chat'),
   why: z.string().describe('one short Thai line: what was unclear, or "ชัดเจน"'),
 });
+
+/** The note the way admins type it: one model per line, then "cod599" / "โอน549". */
+export function noteFrom(o: { items: { code: string; size: string; qty: number }[]; payment: 'cod' | 'transfer'; total: number }): string {
+  const lines = o.items.filter((i) => i.code.trim()).map((i) => `${i.code.trim()} ${String(i.size).trim()}${i.qty > 1 ? ` ${i.qty}ตัว` : ''}`);
+  return lines.length ? [...lines, `${o.payment === 'cod' ? 'cod' : 'โอน'}${Math.round(o.total)}`].join('\n') : '';
+}
 
 export const SYSTEM = `คุณคือแอดมินร้านกางเกงยีนส์ PkJeans อ่านแชทลูกค้ากับร้านแล้วเขียน "บรรทัดสรุปออเดอร์" แบบที่แอดมินพิมพ์ในแชท
 รูปแบบ (ตามตัวอย่างจริงของร้าน):
@@ -34,6 +44,7 @@ export const SYSTEM = `คุณคือแอดมินร้านกาง
 - บรรทัดจ่ายเงิน: "cod<ยอด>" สำหรับเก็บปลายทาง หรือ "โอน<ยอด>" สำหรับโอน  เช่น "cod349" "โอน549"
 - ยอดคือยอดที่ลูกค้าจ่ายจริงตามโปรที่ร้านเสนอในแชท ปลายทางมักแพงกว่าโอน 50
 - รหัสรุ่นต้องมาจากรายการสินค้าที่ให้ (สีเป็นตัวกำหนดรหัส เช่น 501/1 มิดไนท์ 501/2 กรม 501/3 ดำ) ถ้ารูปที่ลูกค้าเห็นมาจากแคมเปญ ให้ดูชื่อแคมเปญ
+- ถ้าร้านพิมพ์ราคาโอนกับปลายทางแยกกัน (เช่น "โอน299 ปลายทาง349") ให้ใช้ราคาปลายทางเมื่อเป็น cod
 - ลูกค้าในแชทนี้สั่งซื้อแล้ว (แอดมินกำลังจะพิมพ์สรุป) ให้เขียนสรุปเสมอ เลือกสิ่งที่น่าจะใช่ที่สุดจากแชท ถ้าไม่แน่ใจให้ confident = false
 - ถ้าลูกค้าไม่ได้บอกว่าโอน ให้ถือเป็นเก็บปลายทาง (cod) ร้านส่วนใหญ่เป็น cod ยอดใช้ราคาโปรที่ร้านพิมพ์ในแชท (เช่น "3 ตัว 599")
 - ร้านอาจส่งรุ่นแทนรุ่นในชื่อแคมเปญ (ดูหัวข้อ "รุ่นแทน") และให้ใช้รหัสจาก "รหัสที่แอดมินใช้บ่อย" เมื่อชื่อในแชทเป็นชื่อเล่น
@@ -131,7 +142,7 @@ export async function shadowOne(env: ShadowEnv, n: NoteRow, kind: 'live' | 'back
   const model = env.SHADOW_MODEL || SHADOW_MODEL;
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY!, defaultHeaders: env.ANTHROPIC_WORKSPACE_ID ? { 'anthropic-workspace-id': env.ANTHROPIC_WORKSPACE_ID } : undefined });
   const res = await client.messages.parse({ model, max_tokens: 2000, output_config: { effort: 'low', format: zodOutputFormat(Out) }, system: SYSTEM, messages: [{ role: 'user', content: user }] });
-  const o = res.parsed_output ?? { summary: '', confident: false, why: 'อ่านคำตอบไม่ได้' };
+  const o = res.parsed_output ? { ...res.parsed_output, summary: noteFrom(res.parsed_output) } : { summary: '', confident: false, why: 'อ่านคำตอบไม่ได้' };
   const cmp = compareNotes(parseOrderNote(n.text), parseOrderNote(o.summary));
   const usd = addressUsage(model, res.usage, 0).usd;
   await env.DB.prepare(`INSERT OR REPLACE INTO note_shadow (mid, note_at, done_at, admin_text, ai_text, confident, why, items_ok, total_ok, pay_ok, all_ok, usd, kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
