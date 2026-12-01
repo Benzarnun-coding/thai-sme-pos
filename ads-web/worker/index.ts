@@ -240,8 +240,11 @@ async function runBrain(env: Env, trigger: string, opts: { dry?: boolean } = {})
     team_notes: notes.map((n) => `${n.author}: ${n.text.slice(0, 200)}`), last_brain: last?.text ?? null,
   };
   const pr = brain.brainPrompt(facts);
-  const out = await studio.askClaude(env, pr.system, [{ type: 'text', text: pr.user }], 4000, 'high');
+  // 4,000 tokens at high effort left the JSON cut off (1 Dec: two dry runs came back empty) → more room, and an empty
+  // answer is an error, never an "ไม่ปรับอะไร" note in Discord.
+  const out = await studio.askClaude(env, pr.system, [{ type: 'text', text: pr.user }], 16000, 'high');
   const plan = brain.parsePlan(out.text, new Set(facts.families.map((f) => f.family.toUpperCase())));
+  if (!plan.summary) throw new Error(`สมองกลาง: AI ตอบไม่ครบ อ่านไม่ออก (${out.text.length} ตัวอักษร, ท้าย: ${out.text.slice(-120)}) — ลองใหม่`);
   const applied: string[] = [];
   if (ap.brain && !opts.dry) {
     const before = await brain.loadBrainChoice(env.DB);
