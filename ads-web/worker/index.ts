@@ -2846,6 +2846,14 @@ async function fetchStep(env: Env, ctx: ExecutionContext, job: FetchJob): Promis
     job.result = { saved: false, why: `มีไฟล์ที่อัปโหลดแล้ว (${by}) — ใช้ไฟล์นั้น`, orders: day.length };
   } else if (!day.length) {
     job.result = { saved: false, why: 'ไม่พบออเดอร์ของวันนั้นใน Page365', orders: 0 };
+  } else if (await tooFewOrders(env.DB, job.date, day.length)) {
+    // Guard (1 Dec: 53 orders saved for ~205 order notes, and the morning rules cut on it): far fewer bills than the
+    // admins' order notes means something was left out — nothing is saved, the watchdog says the day is missing, and
+    // the rules use Meta's numbers for it rather than a wrong low count.
+    const notes = await orderNotesOn(env.DB, job.date);
+    job.result = { saved: false, why: `ออเดอร์น้อยผิดปกติ: ดึงได้ ${day.length} แต่แอดมินสรุปออเดอร์ในแชท ${notes} — ไม่บันทึก`, orders: day.length };
+    job.error = job.result.why;
+    job.steps = Math.max(job.steps, 20); // don't retry every tick today
   } else {
     await ingestOrders(env, ctx, job.orders, AUTO_BY);
     job.result = { saved: true, why: 'บันทึกแล้ว', orders: day.length };
@@ -2854,6 +2862,18 @@ async function fetchStep(env: Env, ctx: ExecutionContext, job: FetchJob): Promis
   job.finished_at = new Date().toISOString();
   job.orders = []; // done: the books hold them; keep only the summary
   return job;
+}
+
+/** The admins' order notes typed that Bangkok day (one per order, roughly). */
+async function orderNotesOn(db: D1Database, date: string): Promise<number> {
+  const start = new Date(Date.parse(`${date}T00:00:00Z`) - 7 * 3_600_000).toISOString();
+  const end = new Date(Date.parse(start) + 86_400_000).toISOString();
+  return (await db.prepare('SELECT count(*) n FROM order_notes WHERE at >= ? AND at < ?').bind(start, end).first<{ n: number }>().catch(() => null))?.n ?? 0;
+}
+/** Fewer than 70% of the day's order notes (with at least 20 notes to judge by). */
+async function tooFewOrders(db: D1Database, date: string, fetched: number): Promise<boolean> {
+  const notes = await orderNotesOn(db, date);
+  return notes >= 20 && fetched < notes * 0.7;
 }
 
 /** What the dashboard sees of a job (no orders, no PSIDs). */
