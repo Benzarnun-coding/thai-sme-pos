@@ -85,7 +85,12 @@ export function StockApp() {
   const { toast, confirm } = useUi();
   const [data, setData] = useState<StockData | null>(null);
   const [role, setRole] = useState<Role>('viewer');
-  const [loc, setLoc] = useState<StockLoc>(() => (new URLSearchParams(location.search).get('gosell') ? 'gosell' : 'pia'));
+  const [loc, setLoc] = useState<StockLoc>(() => {
+    const q = new URLSearchParams(location.search);
+    if (q.get('pk')) return 'pk';
+    if (q.get('gosell')) return 'gosell';
+    return 'pia';
+  });
   const [mode, setMode] = useState<Mode>(null);
   const load = () => api.stock().then(setData).catch((e) => toast(e.message, 'bad'));
   const [sales, setSales] = useState<SalesData | null>(null);

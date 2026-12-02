@@ -1,13 +1,16 @@
 // Phase 2: Bigseller's daily "Order-SKU-inprocess" export, .xlsx or .csv (one row per item: shop, SKU, name, option, qty, order no …)
 // → order sheets ("ใบสั่งสินค้า") per supplier or warehouse, like the ones the team printed by hand.
 // Who a product is ordered from, in this order:
-//   1. a supplier set on the page for that product (catalog_suppliers) — e.g. PK 501/1 → J.BIG
-//   2. the sheet's ร้านค้า column (BB-style tabs), unless it is a status such as "เลิกผลิต"
-//   3. BB (โบ๊เบ๊, many suppliers; every product must be ordered from one) without a supplier → "BB · ยังไม่ระบุร้าน"
-//   4. other tabs → the warehouse itself (PK, CM, CN …)
+//   1. a size rule for this model + size (catalog_supplier_sizes) — listed sizes win; "ไซส์อื่น" covers the rest
+//   2. a supplier set on the page for the whole model (catalog_suppliers) — e.g. PK 501/1 → J.BIG
+//   3. the sheet's ร้านค้า column (BB-style tabs), unless it is a status such as "เลิกผลิต"
+//   4. BB (โบ๊เบ๊, many suppliers; every product must be ordered from one) without a supplier → "BB · ยังไม่ระบุร้าน"
+//   5. other tabs → the warehouse itself (PK, CM, CN …)
+// 501/1 size 38+ → J.BIG is not a special case here: those sizes are their own catalog rows (BB, ร้านค้า J.BIG)
+// or a size rule ("38+") an admin saved. A size rule names a warehouse tab (PK) as that warehouse's sheet.
 // Rows whose SKU is missing or not in the catalog go to "ตรวจสอบ". Shared by the page and the tests.
 
-import { cleanSku, COLOR_NAMES, compareSize, overrideOf, SHOP_STATUSES, skuKey, spuOf, type CatalogRow } from './catalog.ts';
+import { cleanSku, COLOR_NAMES, compareSize, normSizeToken, overrideOf, SHOP_STATUSES, skuKey, spuOf, type CatalogRow } from './catalog.ts';
 import { buildXlsx, S, type Cell, type Sheet } from './xlsxWrite.ts';
 
 export type GroupKind = 'supplier' | 'warehouse' | 'unassigned' | 'review';
@@ -186,11 +189,59 @@ export function dayMonth(iso: string): string {
  */
 export const SUPPLIER_TABS = ['BB'];
 
+/** A supplier for some sizes of one model. `rest` is "ไซส์อื่น" (every size no size-list names). */
+export interface SizeRule {
+  /** product key `${tab}|${spu}` (spu = SKU without the size) */
+  product: string;
+  /** "28" matches that size; "38+" matches every numeric size ≥ 38. Empty when `rest`. */
+  sizes: string[];
+  rest: boolean;
+  shop: string;
+}
+
+/** Rows saved in catalog_supplier_sizes → size rules. */
+export function sizeRulesFromMeta(rows: { tab: string; spu: string; sizes: string; rest: boolean | number; shop: string }[]): SizeRule[] {
+  return rows.map((r) => ({
+    product: `${r.tab}|${r.spu}`,
+    sizes: r.rest ? [] : String(r.sizes ?? '').split(',').map((s) => normSizeToken(s)).filter(Boolean),
+    rest: !!r.rest,
+    shop: r.shop,
+  }));
+}
+
+/**
+ * The shop a size rule assigns to this size, or null when none covers it (the model-level supplier is the fallback).
+ * An exact size wins over a "38+" band; of two bands, the higher threshold wins.
+ */
+export function sizeRuleShop(rules: SizeRule[], size: string): string | null {
+  const want = size.trim().toUpperCase();
+  const exact = rules.find((r) => !r.rest && r.sizes.some((s) => !s.endsWith('+') && s.toUpperCase() === want));
+  if (exact) return exact.shop;
+  if (/^\d+(?:\.\d+)?$/.test(size.trim())) {
+    const n = Number(size.trim());
+    let best: { min: number; shop: string } | null = null;
+    for (const r of rules) {
+      if (r.rest) continue;
+      for (const s of r.sizes) {
+        if (!/^\d+(?:\.\d+)?\+$/.test(s)) continue;
+        const min = Number(s.slice(0, -1));
+        if (n >= min && (!best || min > best.min)) best = { min, shop: r.shop };
+      }
+    }
+    if (best) return best.shop;
+  }
+  return rules.find((r) => r.rest)?.shop ?? null;
+}
+
 export interface Lookup {
   /** skuKey → catalog row (sheet rows and SKUs added on the page) */
   rows: Map<string, CatalogRow>;
-  /** product key → supplier set on the page */
+  /** product key → supplier set on the page (every size, unless a size rule says otherwise) */
   suppliers: Map<string, string>;
+  /** product key → size rules (listed sizes, and optionally "ไซส์อื่น") */
+  sizeRules: Map<string, SizeRule[]>;
+  /** warehouse tab names: a size rule that names one of these is that warehouse's sheet, not a supplier we pay */
+  warehouses: Set<string>;
   /** tabs whose sheet has a ร้านค้า column in use */
   /** tabs where every product must have a supplier (only BB, agreed 2026-10-13) */
   supplierTabs: Set<string>;
@@ -200,7 +251,7 @@ export interface Lookup {
   labels: Map<string, string>;
 }
 
-export function makeLookup(rows: CatalogRow[], suppliers: Map<string, string>, prices: Map<string, number> = new Map(), labels: Map<string, string> = new Map(), aliases: Map<string, string> = new Map(), force: Set<string> = new Set()): Lookup {
+export function makeLookup(rows: CatalogRow[], suppliers: Map<string, string>, prices: Map<string, number> = new Map(), labels: Map<string, string> = new Map(), aliases: Map<string, string> = new Map(), force: Set<string> = new Set(), sizeRules: SizeRule[] = [], warehouses: Iterable<string> = []): Lookup {
   const map = new Map<string, CatalogRow>();
   const supplierTabs = new Set(SUPPLIER_TABS);
   for (const r of rows) {
@@ -215,12 +266,25 @@ export function makeLookup(rows: CatalogRow[], suppliers: Map<string, string>, p
     const r = base.get(skuKey(sku));
     if (r && (force.has(alias) || !map.has(alias))) map.set(alias, r);
   }
-  return { rows: map, suppliers, supplierTabs, prices, labels };
+  const byProduct = new Map<string, SizeRule[]>();
+  for (const rule of sizeRules) {
+    const list = byProduct.get(rule.product) ?? [];
+    list.push(rule);
+    byProduct.set(rule.product, list);
+  }
+  return { rows: map, suppliers, supplierTabs, prices, labels, sizeRules: byProduct, warehouses: new Set(warehouses) };
+}
+
+/** A size rule that names a warehouse tab is that sheet; any other name is a supplier. Model-level rules stay suppliers. */
+function destOf(shop: string, warehouses: Set<string>): { group: string; kind: GroupKind; note: string } {
+  return warehouses.has(shop) ? { group: shop, kind: 'warehouse', note: '' } : { group: shop, kind: 'supplier', note: '' };
 }
 
 /** Where one catalog row is ordered from. */
 export function groupOf(r: CatalogRow, lookup: Lookup): { group: string; kind: GroupKind; note: string } {
   const product = `${r.tab}|${spuOf(r.sku)}`;
+  const sized = sizeRuleShop(lookup.sizeRules.get(product) ?? [], r.size);
+  if (sized) return destOf(sized, lookup.warehouses);
   const set = lookup.suppliers.get(product);
   if (set) return { group: set, kind: 'supplier', note: '' };
   if (r.shop && !SHOP_STATUSES.has(r.shop)) return { group: r.shop, kind: 'supplier', note: '' };
@@ -289,7 +353,53 @@ export function labelFor(r: CatalogRow, kind: GroupKind, lookup: Lookup | null):
   return lookup?.labels.get(`${r.tab}|${r.sku}`) || lookup?.labels.get(`${r.tab}|${spuOf(r.sku)}`) || labelOf(r, kind);
 }
 
-/** Bigseller items → one line per (group, SKU) with quantities added up. */
+/** The order-sheet group of our PK warehouse (the catalog tab's name; same as worker/stock.ts). */
+export const PK_GROUP = 'PK';
+/** Where the part of a PK line goes when the PK warehouse cannot cover the quantity (Max 2026-12-02). */
+export const PK_SHORT_SHOP = 'ส.ประสาน';
+/** Shown on screen for that part. Blanked on the sheet sent to the shop. */
+export const PK_SHORT_NOTE = 'สต็อก PK ไม่พอ';
+
+export interface PkCut { order: string; sku: string; ref: string; qty: number }
+
+/**
+ * PK warehouse stock is not enough for a line already routed to PK: keep what is on hand on the PK sheet and send
+ * the rest to ส.ประสาน (one order of 5 with 2 in stock → 2 on PK, 3 at ส.ประสาน). An order a previous round already
+ * cut from PK stays entirely on PK, so it is not ordered from ส.ประสาน again. Reopening this same round adds back
+ * what this round already cut, so the split does not grow every time the file is opened.
+ * Off until PK has a starting balance and the round is after that day; a SKU PK does not track is left on PK.
+ */
+export function pkFallback(stock: { skus: Set<string>; balance: Map<string, number>; cuts: PkCut[]; roundId: string; active: boolean }): {
+  split: (it: OrderItem, r: CatalogRow, group: string) => { group: string; kind: GroupKind; qty: number; note: string }[] | null;
+  short: Map<string, number>;
+} {
+  const short = new Map<string, number>();
+  const left = new Map(stock.balance);
+  const other = new Set<string>();
+  if (stock.active) {
+    for (const c of stock.cuts) {
+      const q = Math.max(0, Math.trunc(Number(c.qty)) || 0);
+      if (c.ref === stock.roundId) left.set(c.sku, (left.get(c.sku) ?? 0) + q);
+      else if (c.order) other.add(`${c.order}|${c.sku}`);
+    }
+  }
+  const split = (it: OrderItem, r: CatalogRow, group: string) => {
+    if (!stock.active || group !== PK_GROUP || !stock.skus.has(r.sku)) return null;
+    if (it.order && other.has(`${it.order}|${r.sku}`)) return null;
+    const n = Math.max(0, left.get(r.sku) ?? 0);
+    if (n >= it.qty) { left.set(r.sku, n - it.qty); return null; }
+    const keep = Math.floor(n);
+    left.set(r.sku, 0);
+    const miss = it.qty - keep;
+    short.set(r.sku, (short.get(r.sku) ?? 0) + miss);
+    const parts: { group: string; kind: GroupKind; qty: number; note: string }[] = [];
+    if (keep > 0) parts.push({ group: PK_GROUP, kind: 'warehouse', qty: keep, note: '' });
+    parts.push({ group: PK_SHORT_SHOP, kind: 'supplier', qty: miss, note: PK_SHORT_NOTE });
+    return parts;
+  };
+  return { split, short };
+}
+
 /**
  * Which items go to a stock group (พี่เปีย by default; GoSell for Facebook orders): a stock product whose order + SKU was
  * already cut (it came back in a later round) always does; a new one does while the balance lasts, first come first
@@ -317,34 +427,44 @@ export function stockPlacer(stock: { skus: Set<string>; balance: Map<string, num
 export const PIA_FB_MODELS = new Set(['D01-PK-NV', 'D02-PK-MD', '0091-PK-NV', '0092-PK-MD', '5011-PK-MD', '5012-PK-NV', '5013-PK-BL']);
 export const isPiaFbSku = (sku: string) => PIA_FB_MODELS.has(cleanSku(sku).toUpperCase().replace(/-\d+$/, ''));
 
-export function buildLines(items: OrderItem[], lookup: Lookup, place?: (it: OrderItem, r: CatalogRow) => string | null): PurchaseLine[] {
+/** Bigseller items → one line per (group, SKU) with quantities added up. A PK line PK cannot cover is split (pkFallback). */
+export function buildLines(items: OrderItem[], lookup: Lookup, place?: (it: OrderItem, r: CatalogRow) => string | null, pk?: ReturnType<typeof pkFallback>): PurchaseLine[] {
   const lines = new Map<string, PurchaseLine>();
-  for (const it of items) {
-    const r = it.sku ? lookup.rows.get(skuKey(it.sku)) : undefined;
-    let line: PurchaseLine;
-    if (!r) {
-      // Invisible characters removed, so "5012-PK-NV-30" and "5012-PK-NV-30\u200b" are one row (as the server sees them)
-      const sku = cleanSku(it.sku);
-      const what = it.option || it.name.slice(0, 60);
-      line = {
-        group: REVIEW, kind: 'review', sku: sku || `?${it.name.slice(0, 60)} · ${it.option}`, tab: '', product: '',
-        label: sku || '(ไม่มี SKU)', size: (sku ? sizeFromSku(sku) : '') || optionParts(it.option).size, qty: 0,
-        note: `${it.sku ? 'SKU ไม่มีในแคตตาล็อก' : 'ไม่มี SKU ใน Bigseller'} · ${what}`, orders: [],
-      };
-    } else {
-      const placed = place?.(it, r);
-      const g = placed ? { group: placed, kind: 'warehouse' as GroupKind, note: '' } : groupOf(r, lookup);
-      line = { group: g.group, kind: g.kind, sku: r.sku, tab: r.tab, product: `${r.tab}|${spuOf(r.sku)}`, label: labelFor(r, g.kind, lookup), size: r.size, qty: 0, note: g.note, orders: [] };
-    }
+  const add = (line: PurchaseLine, qty: number, it: OrderItem, r?: CatalogRow) => {
     const key = `${line.group}\u0000${line.sku}`;
-    const target = lines.get(key) ?? { ...line, orders: [], stores: {}, tracks: {} };
-    target.qty += it.qty;
+    const target = lines.get(key) ?? { ...line, qty: 0, orders: [], stores: {}, tracks: {} };
+    target.qty += qty;
+    if (line.note && !target.note) target.note = line.note;
     const raw = cleanSku(it.sku);
     if (r && raw && skuKey(raw) !== skuKey(r.sku) && !target.merged?.includes(raw)) target.merged = [...(target.merged ?? []), raw];
     if (it.order && !target.orders.includes(it.order)) target.orders.push(it.order);
     if (it.order && (it.store || it.carrier)) target.stores![it.order] = storeLabel(it.store, it.carrier);
     if (it.order && it.tracking) (target.tracks ??= {})[it.order] = it.tracking;
     lines.set(key, target);
+  };
+  for (const it of items) {
+    const r = it.sku ? lookup.rows.get(skuKey(it.sku)) : undefined;
+    if (!r) {
+      // Invisible characters removed, so "5012-PK-NV-30" and "5012-PK-NV-30\u200b" are one row (as the server sees them)
+      const sku = cleanSku(it.sku);
+      const what = it.option || it.name.slice(0, 60);
+      add({
+        group: REVIEW, kind: 'review', sku: sku || `?${it.name.slice(0, 60)} · ${it.option}`, tab: '', product: '',
+        label: sku || '(ไม่มี SKU)', size: (sku ? sizeFromSku(sku) : '') || optionParts(it.option).size, qty: 0,
+        note: `${it.sku ? 'SKU ไม่มีในแคตตาล็อก' : 'ไม่มี SKU ใน Bigseller'} · ${what}`, orders: [],
+      }, it.qty, it);
+      continue;
+    }
+    const placed = place?.(it, r);
+    const g = placed ? { group: placed, kind: 'warehouse' as GroupKind, note: '' } : groupOf(r, lookup);
+    const base = { sku: r.sku, tab: r.tab, product: `${r.tab}|${spuOf(r.sku)}`, size: r.size, qty: 0, orders: [] as string[] };
+    // พี่เปีย / GoSell already claimed this piece. PK stock only splits a line that was going to the PK sheet.
+    const parts = !placed && pk ? pk.split(it, r, g.group) : null;
+    if (parts) {
+      for (const part of parts) add({ ...base, group: part.group, kind: part.kind, note: part.note, label: labelFor(r, part.kind, lookup) }, part.qty, it, r);
+    } else {
+      add({ ...base, group: g.group, kind: g.kind, note: g.note, label: labelFor(r, g.kind, lookup) }, it.qty, it, r);
+    }
   }
   return [...lines.values()];
 }
@@ -423,7 +543,7 @@ export function sheetRows(g: PurchaseGroup): SheetRow[] {
       continue;
     }
     if (l.label !== last) { band++; last = l.label; }
-    out.push({ label: l.label, size: l.size, qty: l.qty, band, note: l.note, orders: [...(l.orders ?? [])], stores: { ...(l.stores ?? {}) } });
+    out.push({ label: l.label, size: l.size, qty: l.qty, band, note: l.note === PK_SHORT_NOTE ? '' : l.note, orders: [...(l.orders ?? [])], stores: { ...(l.stores ?? {}) } });
   }
   return out;
 }

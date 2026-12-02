@@ -804,6 +804,13 @@ label.button.primary { background: var(--accent); color: var(--accent-text); bor
 .po-group.unassigned, .po-group.review { border-left: 3px solid var(--bad); }
 .po-bulk { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 0 18px 10px; }
 .po-bulk input { width: 200px; }
+.po-size-card .table-card-head { align-items: flex-start; }
+.po-size-form { padding: 0 18px 14px; display: flex; flex-direction: column; gap: 8px; }
+.po-size-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.po-size-row input { width: 220px; }
+.po-size-block { border-top: 1px solid var(--border); padding-top: 8px; }
+.po-sizes { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.po-sizes label.check { font-size: 13px; gap: 4px; }
 .po-supplier { font-size: 13px; padding: 4px 8px; min-height: 32px; max-width: 170px; }
 .print-area { display: none; }
 @media (max-width: 760px) { .po-kpis { grid-template-columns: repeat(2, 1fr); } }

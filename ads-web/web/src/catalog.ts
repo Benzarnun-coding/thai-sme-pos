@@ -222,6 +222,14 @@ export function compareSize(a: string, b: string): number {
   return x[0] - y[0] || x[1] - y[1] || x[2].localeCompare(y[2]);
 }
 
+/** A size token for a supplier rule: "28", "5XL", "38+" (numeric sizes from that number up). */
+export function normSizeToken(raw: unknown): string {
+  const t = String(raw ?? '').trim();
+  if (!t) return '';
+  if (/^\d+(?:\.\d+)?\+?$/.test(t)) return t;
+  return t.toUpperCase();
+}
+
 /** Smaller copy of a product image where the host offers one (Shopee `_tn` ≈ 20 KB instead of 90 KB; Drive thumbnails). */
 export function thumb(url: string): string {
   if (!url) return '';

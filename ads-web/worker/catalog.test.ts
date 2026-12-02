@@ -4,7 +4,7 @@ import {
   buildSku, cleanSku, codeToPrefix, compareSize, diffTab, groupProducts, locationOf, normaliseRow, parseSheetTab, parseSizes,
   rowFromArray, rowToArray, search, skuKey, thumb, toSheetTsv, type WebSku,
 } from '../web/src/catalog.ts';
-import { allowedImageUrl, imageKey, imageType, parseHtmlviewTabs, validateSync, validateWebSku } from './catalog.ts';
+import { allowedImageUrl, imageKey, imageType, parseHtmlviewTabs, validateSizeSuppliers, validateSync, validateWebSku } from './catalog.ts';
 
 // Shaped like the real BB tab export: a title row, the header row, a "ต้นทุน+5" note row, then SKUs.
 const BB = [
@@ -183,6 +183,24 @@ test('uploaded pictures are checked by their bytes', () => {
   assert.equal(imageType(new TextEncoder().encode('<svg onload=alert(1)>')), null);
   assert.deepEqual(imageKey('BB', '200-BB-MD'), { key: 'BB|200-BB-MD', tab: 'BB', spu: '200-BB-MD' });
   assert.throws(() => imageKey('', 'x'), /สินค้าไหน/);
+});
+
+test('size supplier rules: listed sizes, one "other sizes" shop, no duplicate size', () => {
+  const ok = validateSizeSuppliers({ items: [{ tab: 'PK', spu: '2003-PK-MR', rules: [
+    { sizes: ['36', '28', '28', '5xl'], shop: 'PK' },
+    { sizes: ['38+'], shop: 'J.BIG' },
+    { rest: true, shop: 'ส.ประสาน' },
+  ] }] });
+  assert.deepEqual(ok[0].rules.map((r) => [r.rest, r.sizes, r.shop]), [
+    [false, ['28', '36', '5XL'], 'PK'],
+    [false, ['38+'], 'J.BIG'],
+    [true, [], 'ส.ประสาน'],
+  ]);
+  assert.deepEqual(validateSizeSuppliers({ items: [{ tab: 'PK', spu: '200-PK-MD', rules: [] }] }), [{ tab: 'PK', spu: '200-PK-MD', rules: [] }]);
+  assert.throws(() => validateSizeSuppliers({ items: [{ tab: 'PK', spu: '200-PK-MD', rules: [{ sizes: ['28'], shop: 'PK' }, { sizes: ['28'], shop: 'ส.ประสาน' }] }] }), /ซ้ำ/);
+  assert.throws(() => validateSizeSuppliers({ items: [{ tab: 'PK', spu: '200-PK-MD', rules: [{ rest: true, shop: 'A' }, { rest: true, shop: 'B' }] }] }), /ไซส์อื่น/);
+  assert.throws(() => validateSizeSuppliers({ items: [{ tab: 'PK', spu: '200-PK-MD', rules: [{ sizes: ['??'], shop: 'PK' }] }] }), /ไซส์ไม่ถูกต้อง/);
+  assert.throws(() => validateSizeSuppliers({ items: [] }), /1–80/);
 });
 
 test('the picture relay only fetches image hosts from the sheet', () => {

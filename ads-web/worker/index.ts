@@ -37,7 +37,7 @@ import { opsFacts, opsText } from './opsDigest.ts';
 import { addReturns, decideReturn, listReturns, parseFacebookReturn, scanFacebookReturn, scanReturn, validateReturns } from './stockReturns.ts';
 import { deleteMove, gosellCut, saveMoves, stockData, syncRoundStock, validateMoves } from './stock.ts';
 import { deletePurchase, findOrders, ledger, listPurchases, orderTerms, purchaseExtra, purchaseLines, savePayments, savePurchase, setMissing, validateMissing, validatePayments, validatePurchase } from './purchase.ts';
-import { applySync, catalogMeta, catalogRows, catalogSheetId, createWebSkus, deleteImage, deleteWebSku, discoverTabs, imageKey, imageResponse, parseSheetId, proxyImage, saveCatalogSheetId, saveAlias, saveImageLink, saveLabels, savePrices, saveSuppliers, saveUploadedImage, sheetCsv, updateWebSku, validateSync } from './catalog.ts';
+import { applySync, catalogMeta, catalogRows, catalogSheetId, createWebSkus, deleteImage, deleteWebSku, discoverTabs, imageKey, imageResponse, parseSheetId, proxyImage, saveCatalogSheetId, saveAlias, saveImageLink, saveLabels, savePrices, saveSizeSuppliers, saveSuppliers, saveUploadedImage, sheetCsv, updateWebSku, validateSizeSuppliers, validateSync } from './catalog.ts';
 import { DISCORD_PERSONA, pushDiscord } from '../../ads-engine/src/notify.ts';
 import { chatDay, chatDayText, chatSummary, purgeChats, reRedactChats } from './chatLog.ts';
 import * as studio from './studio.ts';
@@ -1833,6 +1833,12 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     const saved = await saveSuppliers(env.DB, await body(), user);
     await audit(env.DB, user, 'catalog.supplier', saved.map((s) => s.key).join(',') || 'clear', { shops: [...new Set(saved.map((s) => s.shop))] });
     return json({ suppliers: saved });
+  }
+  if (method === 'PUT' && path === '/api/catalog/supplier-sizes') {
+    const items = validateSizeSuppliers(await body());
+    const saved = await saveSizeSuppliers(env.DB, items, user);
+    await audit(env.DB, user, 'catalog.supplier_size', items.map((i) => `${i.tab}|${i.spu}`).join(','), { shops: [...new Set(saved.map((s) => s.shop))] });
+    return json({ supplier_sizes: saved });
   }
 
   // ---- units sold per day (/catalog/sales) ----

@@ -9,9 +9,11 @@ import { normTrack, trackHash } from './returns.ts';
 import { api, type CatalogAlias, type FoundOrder, type LedgerRow, type PurchaseUpload, type PurchaseExtra, type SavedPurchaseLine, type StockData } from './api.ts';
 import { SkuMatch } from './SkuMatch.tsx';
 import { SHOP_STATUSES, skuKey, spuOf, thumb, webToRow, type CatalogRow } from './catalog.ts';
+import { SizeRulesCard } from './SizeRulesCard.tsx';
 import { num } from './fmt.ts';
 import {
   applyMoves, moveKey, buildLines, dateFromFileName, optionParts, saleItems, orderColumns, orderText, paymentWorkbook, PRICE_SOURCE_LABEL, supplierTotals, withPrices, lineKey, MISSING_GROUP, missingGroup, dayMonth, groupLines, KIND_LABEL, makeLookup, groupOf, type Lookup, missingOrderColumns, orderWorkbook, readOrderItems,
+  PK_GROUP, PK_SHORT_NOTE, PK_SHORT_SHOP, pkFallback, sizeRulesFromMeta,
   FB_ROUND, roundFile, roundLabel, FACEBOOK_STORE, GOSELL_GROUP, isFacebookExport, isPiaFbSku, MANUAL_STORE, readFacebookItems, suggestSkus, remapLines, STOCK_GROUP, stockPlacer, orderBlocks, pictureBlocks, sheetRows, thaiShortDate, wantsPictures, type OrderBlock, type OrderItem, type ProductInfo, type PurchaseGroup, type PurchaseLine,
 } from './purchase.ts';
 import { orderPictureSheets, pictureSheets } from './pictureSheet.ts';
@@ -84,7 +86,9 @@ export function OrdersApp() {
 
   // Sheet rows + SKUs added on the page, so a SKU added this morning already lands on the right sheet.
   const allRows = useMemo<CatalogRow[]>(() => [...rows, ...(meta?.web ?? []).map((w) => webToRow(w, 0))], [rows, meta?.web]);
-  const lookup = useMemo(() => makeLookup(allRows, supplierMap, priceMap, labelMap, aliasMap, aliasForce), [allRows, supplierMap, priceMap, labelMap, aliasMap, aliasForce]);
+  const sizeRules = useMemo(() => sizeRulesFromMeta(meta?.supplier_sizes ?? []), [meta?.supplier_sizes]);
+  const warehouseTabs = useMemo(() => new Set((meta?.tabs ?? []).map((t) => t.tab)), [meta?.tabs]);
+  const lookup = useMemo(() => makeLookup(allRows, supplierMap, priceMap, labelMap, aliasMap, aliasForce, sizeRules, warehouseTabs), [allRows, supplierMap, priceMap, labelMap, aliasMap, aliasForce, sizeRules, warehouseTabs]);
   /** A typed line (from the top or from one supplier's card); before any file it starts today's next round. */
   const addManual = (it: OrderItem) => {
     if (!data) {
@@ -159,25 +163,35 @@ export function OrdersApp() {
   // Balance now (what /catalog/stock shows) for the rows of the two stock groups.
   const onHandOf = useMemo(() => {
     const bal = (loc: string) => new Map((stock?.balances ?? []).filter((b) => b.loc === loc).map((b) => [b.sku, b.qty]));
-    const pia = bal('pia'), gs = bal('gosell');
+    const pia = bal('pia'), gs = bal('gosell'), pk = bal('pk');
     const link = new Map((stock?.links ?? []).filter((k) => k.loc === 'pia').map((k) => [k.sku, k.stock_sku]));
     // The shops' tabs (AR / BB / …): rows of any other sheet whose SKU has stock entered at its tab's place.
     const shop = new Map((stock?.balances ?? []).filter((b) => isShopLoc(b.loc)).map((b) => [`${b.loc}|${b.sku}`, b.qty]));
     return (group: string, sku: string, tab = ''): number | null => {
       if (group === STOCK_GROUP) return pia.get(link.get(sku) ?? sku) ?? null;
       if (group === GOSELL_GROUP) return gs.get(sku) ?? null;
+      if (group === PK_GROUP) return pk.get(sku) ?? null;
       if (group === MISSING_GROUP) return null;
       const loc = shopLocOfTab(tab);
       return loc ? shop.get(`${loc}|${sku}`) ?? null : null;
     };
   }, [stock]);
   const warehouses = useMemo(() => new Set([...(meta?.tabs ?? []).map((t) => t.tab), ...(stock?.items.length ? [STOCK_GROUP, GOSELL_GROUP] : [])]), [meta?.tabs, stock?.items.length]);
+  // PK warehouse balance for lines the rules already sent to PK. The short part goes to ส.ประสาน.
+  const pkRoute = useMemo(() => {
+    const skus = new Set((stock?.items ?? []).filter((i) => i.locs.includes('pk')).map((i) => i.sku));
+    const balance = new Map((stock?.balances ?? []).filter((b) => b.loc === 'pk').map((b) => [b.sku, b.qty]));
+    const cuts = (stock?.cut ?? []).filter((c) => c.loc === 'pk').map((c) => ({ order: c.order_no, sku: c.sku, ref: c.ref, qty: c.qty ?? 0 }));
+    const active = !!stock?.start.pk && date > stock.start.pk;
+    return () => pkFallback({ skus, balance, cuts, roundId: `${date}#${round}`, active });
+  }, [stock, date, round]);
   // Moves (out of stock → another supplier, ตรวจสอบ rows …) apply to a new upload and to a round reopened from history.
   const built = useMemo(() => {
     if (viewing || !data) return null;
     const p = newPlacer();
-    return { lines: buildLines(allItems, lookup, p.place), short: p.short, gsShort: p.gsShort };
-  }, [viewing, data, allItems, lookup, newPlacer]);
+    const pk = pkRoute();
+    return { lines: buildLines(allItems, lookup, p.place, pk), short: p.short, gsShort: p.gsShort, pkShort: pk.short };
+  }, [viewing, data, allItems, lookup, newPlacer, pkRoute]);
   // A round opened from history is read through today's matches too, so "รหัสของเรา" merges its rows at once.
   const baseLines = useMemo(() => (viewing ? remapLines(viewing.lines, lookup) : built?.lines ?? []), [viewing, built, lookup]);
   const shortList = (m: Map<string, number> | undefined) => [...(m ?? new Map<string, number>())].map(([sku, n]) => {
@@ -186,6 +200,7 @@ export function OrdersApp() {
   });
   const stockShort = useMemo(() => shortList(built?.short), [built, stock]); // eslint-disable-line react-hooks/exhaustive-deps
   const gosellShort = useMemo(() => shortList(built?.gsShort), [built, stock]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pkShort = useMemo(() => shortList(built?.pkShort), [built, stock]); // eslint-disable-line react-hooks/exhaustive-deps
   // Price per piece is always the current one (typed on the page > ทุน H); it is stored with the round when saved.
   // Names typed for rows that are not in the catalog (ตรวจสอบ) apply to this round only: Bigseller SKU → name.
   const [labelEdits, setLabelEdits] = useState<Map<string, string>>(new Map());
@@ -200,8 +215,9 @@ export function OrdersApp() {
     const names = new Set<string>();
     for (const r of rows) if (r.shop && !SHOP_STATUSES.has(r.shop)) names.add(r.shop);
     for (const v of supplierMap.values()) names.add(v);
+    for (const s of meta?.supplier_sizes ?? []) if (s.shop) names.add(s.shop);
     return [...names].sort((a, b) => a.localeCompare(b, 'th'));
-  }, [rows, supplierMap]);
+  }, [rows, supplierMap, meta?.supplier_sizes]);
   /** What a row can be moved to: every supplier, then the warehouses. Anything else can be typed. */
   const targets = useMemo(() => [...supplierNames, ...[...warehouses].filter((w) => !supplierNames.includes(w))], [supplierNames, warehouses]);
 
@@ -273,7 +289,7 @@ export function OrdersApp() {
           for (const l of list) m.set(l.sku, (m.get(l.sku) ?? new Set()).add(l.group));
           return m;
         };
-        const fresh = groupsOf(buildLines([...items, ...fbItems, ...typed], lookup, newPlacer().place));
+        const fresh = groupsOf(buildLines([...items, ...fbItems, ...typed], lookup, newPlacer().place, pkRoute()));
         const was = groupsOf(saved.map((l) => ({ sku: l.sku, group: l.grp })));
         setMoves(new Map([...was].filter(([sku, g]) => g.size === 1 && fresh.get(sku)?.size === 1 && !fresh.get(sku)!.has([...g][0])).map(([sku, g]) => [moveKey([...fresh.get(sku)!][0], sku), [...g][0]])));
         // names typed for rows not in the catalog (catalog products get theirs from catalog_labels)
@@ -423,6 +439,17 @@ export function OrdersApp() {
     } catch (e: any) { toast(e.message, 'bad'); }
   }
 
+  /** Replace the size rules of these models. An empty rule list clears that model. */
+  async function saveSizeRules(items: { tab: string; spu: string; rules: { sizes: string[]; rest?: boolean; shop: string }[] }[]) {
+    try {
+      const { supplier_sizes } = await api.setSizeSuppliers({ items });
+      const touched = new Set(items.map((i) => `${i.tab}|${i.spu}`));
+      setMeta((m) => (m ? { ...m, supplier_sizes: [...(m.supplier_sizes ?? []).filter((s) => !touched.has(`${s.tab}|${s.spu}`)), ...supplier_sizes] } : m));
+      const cleared = items.every((i) => !i.rules.length);
+      toast(cleared ? `ลบกฎตามไซส์ ${num(items.length)} รุ่นแล้ว` : `บันทึกกฎตามไซส์ ${num(items.length)} รุ่นแล้ว · ใบสั่งใช้ทันที`, 'ok');
+    } catch (e: any) { toast(e.message, 'bad'); throw e; }
+  }
+
   // A round reopened from history saves itself after every change (moves); the first run only records the baseline.
   useEffect(() => {
     if (!viewing || !canEdit) return;
@@ -512,7 +539,7 @@ export function OrdersApp() {
             ลากไฟล์มาวางที่นี่
             <ul className="notes muted small">
               <li>โกดังที่มีร้านค้าในชีต (BB …) แยกใบตามคอลัมน์ ร้านค้า · โกดังอื่น (PK, CM, CN …) ใบละโกดัง</li>
-              <li>เปลี่ยนร้านที่สั่งของรุ่นไหนก็ได้ในหน้านี้ (เช่น PK 501/1 → J.BIG) ระบบจำไว้ใช้วันต่อไป</li>
+              <li>เปลี่ยนร้านที่สั่งของรุ่นไหนก็ได้ในหน้านี้ (เช่น PK 501/1 → J.BIG) ระบบจำไว้ใช้วันต่อไป · เฉพาะบางไซส์ตั้งที่ "ร้านตามไซส์"</li>
               <li>SKU ที่ไม่มีในแคตตาล็อกไปอยู่ "ตรวจสอบ" พร้อมปุ่มเพิ่ม SKU</li>
             </ul>
           </div>
@@ -529,6 +556,10 @@ export function OrdersApp() {
           </div>
         )}
       </section>
+
+      {ready && (
+        <SizeRulesCard rows={allRows} saved={meta?.supplier_sizes ?? []} suppliers={supplierMap} targets={supplierNames} canEdit={canEdit} onSave={saveSizeRules} />
+      )}
 
       <OrderSearch
         lines={shown ? lines : []} history={history} currentId={viewing ? viewing.upload.id : `${date}#${round}`}
@@ -557,6 +588,11 @@ export function OrdersApp() {
           {stockShort.length > 0 && (
             <div className="card warn-card small">
               <b>สต็อก{STOCK_GROUP}ไม่พอ</b> · {stockShort.map((x) => `${x.name} ${num(x.n)} ตัว`).join(' · ')} → อยู่ใบเดิม (ไม่ตัดสต็อก) · ย้ายไป {STOCK_GROUP} เองได้ถ้ามีของจริง · <a href="/catalog/stock">ดูสต็อก</a>
+            </div>
+          )}
+          {pkShort.length > 0 && (
+            <div className="card warn-card small">
+              <b>สต็อก PK ไม่พอ</b> · {pkShort.map((x) => `${x.name} ${num(x.n)} ตัว`).join(' · ')} → ส่วนที่ขาดไปใบ {PK_SHORT_SHOP} (ส่วนที่มีในโกดังอยู่ใบ PK) · <a href="/catalog/stock?pk=1">ดูสต็อก</a>
             </div>
           )}
 
@@ -744,7 +780,7 @@ function GroupCard({ group: g, open, onToggle, found, missing, onMissing, onPric
 }) {
   const rowsOnSheet = sheetRows(g).length;
   // our own stock groups, or a shop's sheet where some SKUs have stock entered (cut from it when the round is saved)
-  const ownStock = g.name === STOCK_GROUP || g.name === GOSELL_GROUP;
+  const ownStock = g.name === STOCK_GROUP || g.name === GOSELL_GROUP || g.name === PK_GROUP;
   const shopStock = !ownStock && g.lines.some((l) => onHand(l.sku, l.tab) != null);
   const showStock = ownStock || shopStock;
   const products = useMemo(() => {
@@ -848,8 +884,9 @@ function GroupCard({ group: g, open, onToggle, found, missing, onMissing, onPric
                         {g.kind === 'review' ? l.note : <>
                           <code>{l.sku.startsWith('?') ? '(ไม่มี SKU)' : l.sku}</code>
                           {l.moved && <> <span className="pill warn">ย้ายมาจาก {l.from}</span></>}
+                          {l.note === PK_SHORT_NOTE && <span className="pill warn">สต็อก PK ไม่พอ → {PK_SHORT_SHOP}</span>}
                           {l.moved && l.option && <div className="muted small">Bigseller: {l.option}</div>}
-                          {!l.moved && l.note && <span className="muted"> · {l.note}</span>}
+                          {!l.moved && l.note && l.note !== PK_SHORT_NOTE && <span className="muted"> · {l.note}</span>}
                           {l.sheetNote && <div className="po-sheet-note" title="ข้อความในคอลัมน์ รหัสแทน (M) ของชีต · แสดงให้ทีมเห็นเท่านั้น ไม่พิมพ์ในใบสั่ง">หมายเหตุชีต: {l.sheetNote}</div>}
                         </>}
                       </td>

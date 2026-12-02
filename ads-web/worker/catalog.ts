@@ -4,7 +4,7 @@
 // caches by `catalog_version`, so opening the page again reads nothing from D1 until the next sync.
 // Row cleaning is shared with the page (web/src/catalog.ts) so both sides agree on what a SKU is.
 
-import { cleanSku, cleanText, normaliseRow, parseNumber, rowFromArray, ROW_FIELDS, skuKey, type CatalogRow, type WebSku } from '../web/src/catalog.ts';
+import { cleanSku, cleanText, compareSize, normaliseRow, normSizeToken, parseNumber, rowFromArray, ROW_FIELDS, skuKey, type CatalogRow, type WebSku } from '../web/src/catalog.ts';
 import { BadRequest } from './validate.ts';
 
 export interface SheetTab { tab: string; gid: string }
@@ -74,20 +74,21 @@ export async function catalogVersion(db: D1Database): Promise<string> {
   return (await db.prepare("SELECT value FROM settings WHERE key = 'catalog_version'").first<string>('value')) ?? '';
 }
 
-export async function catalogMeta(db: D1Database, fallbackSheet = ''): Promise<{ version: string; tabs: CatalogTab[]; web: WebSku[]; images: CatalogImage[]; suppliers: CatalogSupplier[]; prices: CatalogPrice[]; sell_prices: CatalogPrice[]; labels: CatalogLabel[]; aliases: CatalogAlias[]; sheet_configured: boolean }> {
-  const [version, tabs, web, sheet, images, suppliers, prices, sellPrices, labels, aliases] = await Promise.all([
+export async function catalogMeta(db: D1Database, fallbackSheet = ''): Promise<{ version: string; tabs: CatalogTab[]; web: WebSku[]; images: CatalogImage[]; suppliers: CatalogSupplier[]; supplier_sizes: CatalogSizeSupplier[]; prices: CatalogPrice[]; sell_prices: CatalogPrice[]; labels: CatalogLabel[]; aliases: CatalogAlias[]; sheet_configured: boolean }> {
+  const [version, tabs, web, sheet, images, suppliers, supplierSizes, prices, sellPrices, labels, aliases] = await Promise.all([
     catalogVersion(db),
     db.prepare('SELECT tab, gid, sort, skus, synced_at, synced_by FROM catalog_tabs ORDER BY sort, tab').all<CatalogTab>(),
     db.prepare('SELECT * FROM catalog_web ORDER BY created_at DESC').all<WebSku>(),
     catalogSheetId(db, fallbackSheet),
     listImages(db),
     listSuppliers(db),
+    listSizeSuppliers(db),
     listPrices(db),
     listPrices(db, 'catalog_sell_prices'),
     listLabels(db),
     listAliases(db),
   ]);
-  return { version, tabs: tabs.results, web: web.results, images, suppliers, prices, sell_prices: sellPrices, labels, aliases, sheet_configured: !!sheet };
+  return { version, tabs: tabs.results, web: web.results, images, suppliers, supplier_sizes: supplierSizes, prices, sell_prices: sellPrices, labels, aliases, sheet_configured: !!sheet };
 }
 
 /** A page of one tab's rows as arrays in ROW_FIELDS order; `next` is the SKU to continue after. */
@@ -321,6 +322,88 @@ export async function saveSuppliers(db: D1Database, input: any, user: string): P
   if (clear.length) statements.push(db.prepare('DELETE FROM catalog_suppliers WHERE key IN (SELECT value FROM json_each(?1))').bind(JSON.stringify(clear)));
   await db.batch(statements);
   return set;
+}
+
+// ---- supplier for some sizes of a model (wins over the model rule for the sizes it lists) ----
+
+export interface CatalogSizeSupplier { key: string; tab: string; spu: string; sizes: string; rest: boolean; shop: string; updated_by: string; updated_at: string }
+export interface SizeSupplierRule { sizes: string[]; rest: boolean; shop: string }
+export interface SizeSupplierProduct { tab: string; spu: string; rules: SizeSupplierRule[] }
+
+const SIZE_TOKEN = /^(?:\d{1,3}(?:\.\d)?\+?|[A-Z0-9]{1,8})$/;
+
+export async function listSizeSuppliers(db: D1Database): Promise<CatalogSizeSupplier[]> {
+  const rows = (await db.prepare('SELECT key, tab, spu, sizes, rest, shop, updated_by, updated_at FROM catalog_supplier_sizes').all<Omit<CatalogSizeSupplier, 'rest'> & { rest: number }>()).results;
+  return rows.map((r) => ({ ...r, rest: Number(r.rest) === 1 }));
+}
+
+/** Replace every size rule of each product. `rules: []` clears them. The model-level supplier is left as it is. */
+export function validateSizeSuppliers(input: any): SizeSupplierProduct[] {
+  const list: unknown[] = Array.isArray(input?.items) ? input.items : [];
+  if (!list.length || list.length > 80) throw new BadRequest('ส่งได้ครั้งละ 1–80 รุ่น');
+  const products = list.map((x: any) => {
+    const tab = cleanText(x?.tab, 40);
+    const spu = cleanSku(x?.spu);
+    if (!tab || !spu || spu.length > 80) throw new BadRequest('ไม่รู้ว่าเป็นกฎของรุ่นไหน');
+    const raw: unknown[] = Array.isArray(x?.rules) ? x.rules : [];
+    if (raw.length > 8) throw new BadRequest('กฎตามไซส์ได้ไม่เกิน 8 ข้อต่อรุ่น');
+    const seen = new Set<string>();
+    const plus = new Set<string>();
+    let rests = 0;
+    const rules: SizeSupplierRule[] = raw.map((rule: any) => {
+      const shop = cleanText(rule?.shop, 80);
+      if (!shop) throw new BadRequest('ใส่ชื่อร้านหรือโกดังของกฎตามไซส์');
+      if (rule?.rest) {
+        if (++rests > 1) throw new BadRequest('ไซส์อื่นตั้งได้ร้านเดียว');
+        return { sizes: [], rest: true, shop };
+      }
+      const tokens = (Array.isArray(rule?.sizes) ? rule.sizes : String(rule?.sizes ?? '').split(/[\s,]+/))
+        .map((s: unknown) => normSizeToken(s)).filter(Boolean);
+      if (!tokens.length) throw new BadRequest('เลือกไซส์อย่างน้อย 1 ไซส์ หรือใช้ช่องไซส์อื่น');
+      if (tokens.length > 40) throw new BadRequest('ไซส์ในกฎหนึ่งข้อมากเกินไป');
+      const local: string[] = [];
+      for (const t of tokens) {
+        if (!SIZE_TOKEN.test(t) || (t.endsWith('+') && !/^\d/.test(t))) throw new BadRequest(`ไซส์ไม่ถูกต้อง: ${t}`);
+        if (local.includes(t)) continue;
+        if (t.endsWith('+')) {
+          if (plus.has(t)) throw new BadRequest(`ไซส์ ${t} ซ้ำในรุ่นนี้`);
+          plus.add(t);
+        } else if (seen.has(t)) throw new BadRequest(`ไซส์ ${t} ซ้ำในรุ่นนี้`);
+        else seen.add(t);
+        local.push(t);
+      }
+      return { sizes: local.sort(compareSize), rest: false, shop };
+    });
+    return { tab, spu, rules };
+  });
+  const keys = products.map((p) => `${p.tab}|${p.spu}`);
+  if (new Set(keys).size !== keys.length) throw new BadRequest('มีรุ่นซ้ำในรายการ');
+  return products;
+}
+
+export async function saveSizeSuppliers(db: D1Database, items: SizeSupplierProduct[], user: string): Promise<CatalogSizeSupplier[]> {
+  const now = new Date().toISOString();
+  const saved: CatalogSizeSupplier[] = [];
+  for (const item of items) {
+    for (const rule of item.rules) {
+      const sizes = rule.rest ? '' : rule.sizes.join(',');
+      saved.push({
+        key: `${item.tab}|${item.spu}|${rule.rest ? '*' : sizes}`,
+        tab: item.tab, spu: item.spu, sizes, rest: rule.rest, shop: rule.shop, updated_by: user, updated_at: now,
+      });
+    }
+  }
+  const statements: D1PreparedStatement[] = [
+    db.prepare('DELETE FROM catalog_supplier_sizes WHERE tab || \'|\' || spu IN (SELECT value FROM json_each(?1))').bind(JSON.stringify(items.map((i) => `${i.tab}|${i.spu}`))),
+  ];
+  if (saved.length) {
+    statements.push(db.prepare(
+      `INSERT INTO catalog_supplier_sizes (key, tab, spu, sizes, rest, shop, updated_by, updated_at)
+       SELECT value ->> '$.key', value ->> '$.tab', value ->> '$.spu', value ->> '$.sizes', value ->> '$.rest', value ->> '$.shop', value ->> '$.updated_by', value ->> '$.updated_at' FROM json_each(?1)`,
+    ).bind(JSON.stringify(saved.map((s) => ({ ...s, rest: s.rest ? 1 : 0 })))));
+  }
+  await db.batch(statements);
+  return saved;
 }
 
 // ---- product pictures from other sites, for drawing picture sheets in the browser ----

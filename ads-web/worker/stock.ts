@@ -34,8 +34,8 @@ export interface StockData {
   start: Partial<Record<Loc, string>>;
   /** Changes of the last 45 days, newest first */
   moves: StockMove[];
-  /** Order + SKU already cut in the last 14 days (the order page keeps them in the พี่เปีย group) */
-  cut: { loc: Loc; order_no: string; sku: string; ref: string }[];
+  /** Order + SKU already cut in the last 14 days (the order page keeps them in the พี่เปีย group). `qty` is how many that round cut. */
+  cut: { loc: Loc; order_no: string; sku: string; ref: string; qty: number }[];
   /** Sold SKU → the SKU whose stock it is cut from, per place */
   links: { loc: Loc; sku: string; stock_sku: string }[];
   /** The shops' SKUs that have stock entries, with what the catalog says about them */
@@ -53,7 +53,7 @@ export async function stockData(db: D1Database): Promise<StockData> {
     db.prepare("SELECT loc, MAX(date) AS date FROM stock_moves WHERE kind = 'open' GROUP BY loc"),
     db.prepare('SELECT * FROM stock_moves WHERE date >= ?1 ORDER BY date DESC, id DESC LIMIT 3000').bind(minus(today(), 45)),
     db.prepare(
-      `SELECT s.loc, s.order_no, s.sku, s.ref FROM stock_orders s
+      `SELECT s.loc, s.order_no, s.sku, s.ref, s.qty FROM stock_orders s
        WHERE s.ref >= ?1 OR s.ref LIKE 'gosell:%'`,
     ).bind(minus(today(), 14)),
     db.prepare('SELECT loc, sku, stock_sku FROM stock_links'),
@@ -69,7 +69,7 @@ export async function stockData(db: D1Database): Promise<StockData> {
     balances: (balances.results as StockData['balances']).map((b) => ({ ...b, qty: Number(b.qty) || 0 })),
     start: Object.fromEntries((start.results as { loc: Loc; date: string }[]).map((r) => [r.loc, r.date])),
     moves: moves.results as StockMove[],
-    cut: cut.results as StockData['cut'],
+    cut: (cut.results as StockData['cut']).map((c) => ({ ...c, qty: Number(c.qty) || 0 })),
   };
 }
 

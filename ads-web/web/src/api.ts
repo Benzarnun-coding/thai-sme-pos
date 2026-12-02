@@ -338,10 +338,12 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export interface CatalogTab { tab: string; gid: string; sort: number; skus: number; synced_at: string; synced_by: string }
 export interface CatalogImage { key: string; tab: string; spu: string; url: string | null; uploaded: boolean; bytes: number; updated_by: string; updated_at: string }
 export interface CatalogSupplier { key: string; tab: string; spu: string; shop: string; updated_by: string; updated_at: string }
+/** A supplier for some sizes of one model. `rest` = every size the lists do not name ("ไซส์อื่น"). `sizes` is "28,29,38+". */
+export interface CatalogSizeSupplier { key: string; tab: string; spu: string; sizes: string; rest: boolean; shop: string; updated_by: string; updated_at: string }
 export interface CatalogPrice { key: string; tab: string; spu: string; price: number; updated_by: string; updated_at: string }
 export interface CatalogAlias { alias: string; sku: string; force?: boolean; created_by: string; created_at: string }
 export interface CatalogLabel { key: string; tab: string; spu: string; label: string; updated_by: string; updated_at: string }
-export interface CatalogMeta { version: string; tabs: CatalogTab[]; web: WebSku[]; images: CatalogImage[]; suppliers: CatalogSupplier[]; prices: CatalogPrice[]; sell_prices: CatalogPrice[]; labels: CatalogLabel[]; aliases: CatalogAlias[]; sheet_configured: boolean }
+export interface CatalogMeta { version: string; tabs: CatalogTab[]; web: WebSku[]; images: CatalogImage[]; suppliers: CatalogSupplier[]; supplier_sizes: CatalogSizeSupplier[]; prices: CatalogPrice[]; sell_prices: CatalogPrice[]; labels: CatalogLabel[]; aliases: CatalogAlias[]; sheet_configured: boolean }
 /** /catalog/profit: Page365 orders (with the shop's per-order fee), marketplace money, order-sheet items, Meta spend. */
 export interface ProfitData {
   from: string; to: string;
@@ -364,7 +366,7 @@ export interface StockData {
   balances: { loc: StockLoc; sku: string; qty: number }[];
   start: Partial<Record<StockLoc, string>>;
   moves: StockMove[];
-  cut: { loc: StockLoc; order_no: string; sku: string; ref: string }[];
+  cut: { loc: StockLoc; order_no: string; sku: string; ref: string; qty: number }[];
   links: { loc: StockLoc; sku: string; stock_sku: string }[];
   /** The shops' SKUs that have stock entries (AR / BB / … tabs) */
   shops: { loc: StockLoc; sku: string; code: string | null; name: string | null; color: string | null; size: string | null }[];
@@ -411,6 +413,8 @@ export const api = {
   setPrices: (items: { tab: string; spu: string; price: number | null }[]) => call<{ prices: CatalogPrice[] }>('PUT', '/api/catalog/price', { items }),
   setSellPrices: (items: { tab: string; spu: string; price: number | null }[]) => call<{ prices: CatalogPrice[] }>('PUT', '/api/catalog/sell-price', { items }),
   setSuppliers: (items: { tab: string; spu: string; shop: string }[]) => call<{ suppliers: CatalogSupplier[] }>('PUT', '/api/catalog/supplier', { items }),
+  setSizeSuppliers: (body: { items: { tab: string; spu: string; rules: { sizes: string[]; rest?: boolean; shop: string }[] }[] }) =>
+    call<{ supplier_sizes: CatalogSizeSupplier[] }>('PUT', '/api/catalog/supplier-sizes', body),
   purchases: () => call<{ uploads: PurchaseUpload[] }>('GET', '/api/purchase'),
   purchaseLines: (id: string) => call<{ lines: SavedPurchaseLine[]; extra: PurchaseExtra[] }>('GET', `/api/purchase/lines?id=${encodeURIComponent(id)}`),
   savePurchase: (p: { date: string; round: number; file: string; lines: unknown[]; items?: unknown[]; extra?: PurchaseExtra[] }) => call<{ upload: PurchaseUpload }>('PUT', '/api/purchase', p),

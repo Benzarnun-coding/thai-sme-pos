@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { normaliseRow, type CatalogRow } from '../web/src/catalog.ts';
 import {
-  buildLines, dateFromFileName, dayMonth, groupLines, makeLookup, missingOrderColumns, orderWorkbook, readOrderItems, sheetRows, textOrder, thaiShortDate,
+  buildLines, dateFromFileName, dayMonth, groupLines, makeLookup, missingOrderColumns, orderWorkbook, PK_SHORT_NOTE, PK_SHORT_SHOP, pkFallback, readOrderItems, sheetRows, sizeRuleShop, textOrder, thaiShortDate,
 } from '../web/src/purchase.ts';
 import { unzip } from '../web/src/zip.ts';
 import { validatePurchase } from './purchase.ts';
@@ -411,4 +411,96 @@ test('B1: one SKU in two groups — moving the shop row leaves the พี่เ�
   assert.deepEqual(both.map((l) => [l.group, l.qty, l.orders]), [['พี่เปีย', 3, ['A1', 'A2', 'A3']]], 'one line per group + SKU (saved rounds key by it)');
   // an old SKU-only key still moves every row of that SKU
   assert.deepEqual(applyMoves(lines, new Map([['5011-PK-MD-30', 'CN']]), new Set()).map((l) => [l.group, l.qty]), [['CN', 3]]);
+});
+
+const sizeLookup = (rules: { product: string; sizes: string[]; rest?: boolean; shop: string }[], suppliers: [string, string][] = []) =>
+  makeLookup(CATALOG, new Map(suppliers), new Map(), new Map(), new Map(), new Set(), rules.map((r) => ({ rest: false, ...r })), ['PK', 'BB', 'CM', 'CN']);
+
+test('a size rule overrides the model rule only for the sizes it lists', () => {
+  // 501/1 is remembered as J.BIG for the whole model. Size 30 is carved back to the PK warehouse; 32 stays J.BIG.
+  const rules = [{ product: 'PK|5011-PK-MD', sizes: ['30'], shop: 'PK' }];
+  const groups = groupLines(buildLines(readOrderItems(RAW), sizeLookup(rules, [['PK|5011-PK-MD', 'J.BIG']])));
+  const by = Object.fromEntries(groups.map((g) => [g.name, g]));
+  assert.equal(by.PK.kind, 'warehouse', 'a size rule that names the PK tab is the warehouse sheet');
+  assert.deepEqual(by.PK.lines.filter((l) => l.sku.startsWith('5011')).map((l) => [l.size, l.qty]), [['30', 3]]);
+  assert.deepEqual(by['J.BIG'].lines.filter((l) => l.sku.startsWith('5011')).map((l) => l.size), ['32']);
+  // "ไซส์อื่น" replaces the model rule for every size the lists do not name.
+  const other = groupLines(buildLines(readOrderItems(RAW), sizeLookup([...rules, { product: 'PK|5011-PK-MD', sizes: [], rest: true, shop: 'ส.ประสาน' }], [['PK|5011-PK-MD', 'J.BIG']])));
+  const jbig = other.find((g) => g.name === 'J.BIG')!;
+  assert.equal(jbig.lines.some((l) => l.sku.startsWith('5011')), false, 'size 32 no longer falls back to J.BIG');
+  assert.equal(other.find((g) => g.name === 'ส.ประสาน')!.lines.find((l) => l.sku === '5011-PK-MD-32')!.qty, 1);
+});
+
+test('200 sizes 28–36 stay at PK; other sizes, and 38+, go where the rule says. 501/1 38+ on the BB sheet is unchanged', () => {
+  const rules = [
+    { product: 'PK|2003-PK-MR', sizes: ['28', '29', '30', '31', '32', '34', '36'], shop: 'PK' },
+    { product: 'PK|2003-PK-MR', sizes: [], rest: true, shop: PK_SHORT_SHOP },
+    { product: 'PK|5011-PK-MD', sizes: ['38+'], shop: 'J.BIG' },
+  ];
+  const extra = [
+    row({ tab: 'PK', sku: '2003-PK-MR-38', code: '200/3', color: 'MR', size: '38' }),
+    row({ tab: 'PK', sku: '2003-PK-MR-40', code: '200/3', color: 'MR', size: '40' }),
+    row({ tab: 'PK', sku: '5011-PK-MD-40', code: '501/1', color: 'MD', size: '40' }),
+    row({ tab: 'BB', sku: '5011-BB-MD-38', code: '501/1', color: 'MD', size: '38', shop: 'J.BIG' }),
+  ];
+  const lookup = makeLookup([...CATALOG, ...extra], new Map(), new Map(), new Map(), new Map(), new Set(), rules.map((r) => ({ rest: false, ...r })), ['PK', 'BB']);
+  const items = readOrderItems([
+    { SKU: '2003-PK-MR-32', 'จำนวน': '2', 'หมายเลขคำสั่งซื้อ': 'B1' },
+    { SKU: '2003-PK-MR-38', 'จำนวน': '1', 'หมายเลขคำสั่งซื้อ': 'B2' },
+    { SKU: '2003-PK-MR-40', 'จำนวน': '1', 'หมายเลขคำสั่งซื้อ': 'B2' },
+    { SKU: '5011-PK-MD-30', 'จำนวน': '1', 'หมายเลขคำสั่งซื้อ': 'B3' },
+    { SKU: '5011-PK-MD-40', 'จำนวน': '1', 'หมายเลขคำสั่งซื้อ': 'B4' },
+    { SKU: '5011-BB-MD-38', 'จำนวน': '1', 'หมายเลขคำสั่งซื้อ': 'B5' },
+  ]);
+  const by = Object.fromEntries(groupLines(buildLines(items, lookup)).map((g) => [g.name, g]));
+  assert.deepEqual(by.PK.lines.map((l) => [l.sku, l.qty]), [['2003-PK-MR-32', 2], ['5011-PK-MD-30', 1]]);
+  assert.deepEqual(by[PK_SHORT_SHOP].lines.map((l) => [l.size, l.qty]).sort(), [['38', 1], ['40', 1]]);
+  assert.deepEqual(by['J.BIG'].lines.map((l) => [l.sku, l.tab]).sort(), [['5011-BB-MD-38', 'BB'], ['5011-PK-MD-40', 'PK']]);
+  assert.equal(sizeRuleShop([
+    { product: 'PK|2003-PK-MR', sizes: ['32'], rest: false, shop: 'PK' },
+    { product: 'PK|2003-PK-MR', sizes: [], rest: true, shop: PK_SHORT_SHOP },
+  ], '44'), PK_SHORT_SHOP, 'a size outside the list uses ไซส์อื่น');
+  assert.equal(sizeRuleShop([
+    { product: 'x', sizes: ['38+'], rest: false, shop: 'J.BIG' },
+    { product: 'x', sizes: ['40'], rest: false, shop: 'PK' },
+  ], '40'), 'PK', 'an exact size wins over 38+');
+  assert.equal(sizeRuleShop([{ product: 'x', sizes: ['38+'], rest: false, shop: 'J.BIG' }], '42'), 'J.BIG');
+});
+
+test('PK stock shortfall keeps what is on hand and sends the rest to ส.ประสาน', () => {
+  const lookup = makeLookup(CATALOG, new Map(), new Map(), new Map(), new Map(), new Set(), [], ['PK']);
+  const sku = '2003-PK-MR-32';
+  const items = readOrderItems([
+    { SKU: sku, 'จำนวน': '2', 'หมายเลขคำสั่งซื้อ': 'C1' },
+    { SKU: sku, 'จำนวน': '3', 'หมายเลขคำสั่งซื้อ': 'C2' },
+  ]);
+  const run = (stock: Parameters<typeof pkFallback>[0]) => {
+    const pk = pkFallback(stock);
+    const lines = buildLines(items, lookup, undefined, pk);
+    return { lines, short: [...pk.short] };
+  };
+  const base = { skus: new Set([sku]), balance: new Map([[sku, 2]]), cuts: [], roundId: '2026-12-02#1', active: true };
+  const split = run(base);
+  assert.deepEqual(split.lines.map((l) => [l.group, l.kind, l.qty, l.orders, l.note]), [
+    ['PK', 'warehouse', 2, ['C1'], ''],
+    [PK_SHORT_SHOP, 'supplier', 3, ['C2'], PK_SHORT_NOTE],
+  ]);
+  assert.deepEqual(split.short, [[sku, 3]]);
+  assert.equal(sheetRows({ name: PK_SHORT_SHOP, kind: 'supplier', lines: split.lines.filter((l) => l.group === PK_SHORT_SHOP), pieces: 3 })[0].note, '', 'the shop sheet does not print the internal note');
+  // not enough for part of one order: 1 on hand, order of 4 → 1 PK + 3 ส.ประสาน, same order number on both
+  const partial = run({ ...base, balance: new Map([[sku, 1]]) });
+  const one = readOrderItems([{ SKU: sku, 'จำนวน': '4', 'หมายเลขคำสั่งซื้อ': 'C9' }]);
+  const pk = pkFallback({ ...base, balance: new Map([[sku, 1]]) });
+  const lines = buildLines(one, lookup, undefined, pk);
+  assert.deepEqual(lines.map((l) => [l.group, l.qty, l.orders]), [['PK', 1, ['C9']], [PK_SHORT_SHOP, 3, ['C9']]]);
+  assert.equal(partial.lines.reduce((n, l) => n + l.qty, 0), 5);
+  // no starting balance, or a SKU PK does not track: the whole line stays on PK
+  assert.equal(run({ ...base, active: false }).lines.every((l) => l.group === 'PK'), true);
+  assert.equal(run({ ...base, skus: new Set() }).lines.every((l) => l.group === 'PK'), true);
+  // a previous round already cut this order: do not order it from ส.ประสาน again
+  const again = run({ ...base, balance: new Map([[sku, 0]]), cuts: [{ order: 'C1', sku, ref: '2026-12-01#1', qty: 2 }] });
+  assert.deepEqual(again.lines.map((l) => [l.group, l.qty, l.orders]), [['PK', 2, ['C1']], [PK_SHORT_SHOP, 3, ['C2']]]);
+  // reopening this same round adds its cut back, so the split does not grow
+  const reopen = run({ ...base, balance: new Map([[sku, 0]]), cuts: [{ order: 'C1', sku, ref: '2026-12-02#1', qty: 2 }] });
+  assert.deepEqual(reopen.lines.map((l) => [l.group, l.qty]), split.lines.map((l) => [l.group, l.qty]));
 });
