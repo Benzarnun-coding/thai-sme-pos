@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { autoSendStep, dryList, holdReason, queueSend, type Queued } from './autoSend.ts';
+import { autoSendStep, dryList, holdReason, queueSend, setReadbackMs, type Queued } from './autoSend.ts';
+setReadbackMs(0);
 import { sqliteD1 } from './sqliteD1.ts';
 
 const schema = `CREATE TABLE meta_capi (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE audit (id INTEGER PRIMARY KEY, at TEXT, actor TEXT, action TEXT, target TEXT, detail TEXT);`;

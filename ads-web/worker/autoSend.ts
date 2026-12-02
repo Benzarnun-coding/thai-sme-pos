@@ -21,6 +21,9 @@ export const WAIT_MIN = 30;
 const QUEUE = 'auto_send_q:';
 
 export const READY_STAGE = 'paid';
+/** wait before reading a moved bill back */
+export let READBACK_MS = 1500;
+export const setReadbackMs = (ms: number) => { READBACK_MS = ms; };
 
 export async function autoReadyMode(db: D1Database): Promise<'on' | 'dry'> {
   const r = await db.prepare("SELECT value FROM meta_capi WHERE key = 'auto_ready'").first<{ value: string }>().catch(() => null);
@@ -52,7 +55,7 @@ export function holdReason(q: Queued, now: P365Order): string | null {
   return null;
 }
 
-export interface SendResult { no: number; sent: boolean; dry: boolean; why: string | null; ready?: 'moved' | 'failed' | 'dry' }
+export interface SendResult { no: number; sent: boolean; dry: boolean; why: string | null; ready?: 'moved' | 'failed' | 'later' | 'dry' }
 
 /** Whatever the bill says about its parcel (tracking number etc.), to see whether Page365 makes one on this move. */
 export function trackingOf(o: unknown): Record<string, string | number | boolean> {
@@ -62,18 +65,23 @@ export function trackingOf(o: unknown): Record<string, string | number | boolean
 }
 
 /** A bill just sent → เตรียมส่ง (or the dry run's record). */
-export async function moveToReady(env: P365Env & { DB: D1Database }, q: Queued, mode: 'on' | 'dry', now: Date): Promise<'moved' | 'failed' | 'dry'> {
+export async function moveToReady(env: P365Env & { DB: D1Database }, q: Queued, mode: 'on' | 'dry', now: Date): Promise<'moved' | 'failed' | 'later' | 'dry'> {
   if (mode === 'dry') {
     await env.DB.prepare('INSERT OR REPLACE INTO meta_capi (key, value) VALUES (?, ?)').bind(`auto_ready_dry:${q.no}`, JSON.stringify({ ...q, would_at: now.toISOString() })).run();
     return 'dry';
   }
   let error: string | null = null;
   await call(env, 'orders/change_stage.json', { method: 'PUT', body: { orders: [q.id], stage: READY_STAGE } }).catch((err) => { error = String(err?.message ?? err); });
+  // Page365 applies the move a moment later (2 Dec: 11 of 35 read back as unpaid right after an OK answer, and the
+  // 30-minute sweep found them moved or moved them). Wait a little; still unpaid with no error = the sweep's job,
+  // not a failure for the watchdog.
+  await new Promise((r) => setTimeout(r, READBACK_MS));
   const after = await call<P365Order>(env, `orders/${q.id}.json`).catch(() => null);
   const ok = after?.stage === READY_STAGE;
+  const action = ok ? 'bill.ready' : error ? 'bill.ready_failed' : 'bill.ready_later';
   await env.DB.prepare('INSERT INTO audit (at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)')
-    .bind(now.toISOString(), 'อัตโนมัติ', ok ? 'bill.ready' : 'bill.ready_failed', String(q.no), JSON.stringify({ stage: after?.stage ?? null, error, ...trackingOf(after) })).run();
-  return ok ? 'moved' : 'failed';
+    .bind(now.toISOString(), 'อัตโนมัติ', action, String(q.no), JSON.stringify({ stage: after?.stage ?? null, error, ...trackingOf(after) })).run();
+  return ok ? 'moved' : error ? 'failed' : 'later';
 }
 
 /**
@@ -158,14 +166,14 @@ export async function readySweep(env: P365Env & { DB: D1Database }, now = new Da
   }
   // One bill per request: a list of 33 ids in one change_stage answered OK and moved none (1 Dec), while one id moves.
   // Each step stays inside the request budget (MOVE_MAX); the rest go 30 minutes later. Each move is read back.
-  const moved: number[] = []; const failed: { no: number; stage: string | null; error: string | null }[] = [];
+  const moved: number[] = []; const later: number[] = []; const failed: { no: number; stage: string | null; error: string | null }[] = [];
   for (const p of pick.slice(0, MOVE_MAX)) {
     let error: string | null = null;
     await call(env, 'orders/change_stage.json', { method: 'PUT', body: { orders: [p.id], stage: READY_STAGE } }).catch((err) => { error = String(err?.message ?? err); });
     const after = await call<P365Order>(env, `orders/${p.id}.json`).catch(() => null);
-    if (after?.stage === READY_STAGE) moved.push(p.no); else failed.push({ no: p.no, stage: after?.stage ?? null, error });
+    if (after?.stage === READY_STAGE) moved.push(p.no); else if (error) failed.push({ no: p.no, stage: after?.stage ?? null, error }); else later.push(p.no);
   }
   await env.DB.prepare('INSERT INTO audit (at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)')
-    .bind(now.toISOString(), 'อัตโนมัติ', failed.length ? 'bill.ready_failed' : 'bill.ready_sweep', String(moved.length), JSON.stringify({ moved, failed, left: Math.max(0, pick.length - MOVE_MAX) })).run();
+    .bind(now.toISOString(), 'อัตโนมัติ', failed.length ? 'bill.ready_failed' : 'bill.ready_sweep', String(moved.length), JSON.stringify({ moved, later, failed, left: Math.max(0, pick.length - MOVE_MAX) })).run();
   return { looked: list.length, moved, dry: false, error: failed.length ? `ย้ายไม่ได้ ${failed.length} ใบ: ${failed.slice(0, 5).map((f) => `#${f.no} (${f.stage ?? '?'})`).join(', ')}` : null };
 }
