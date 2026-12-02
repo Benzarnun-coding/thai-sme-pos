@@ -1,16 +1,19 @@
 // Phase 2: Bigseller's daily "Order-SKU-inprocess" export, .xlsx or .csv (one row per item: shop, SKU, name, option, qty, order no …)
 // → order sheets ("ใบสั่งสินค้า") per supplier or warehouse, like the ones the team printed by hand.
 // Who a product is ordered from, in this order:
-//   1. a size rule for this model + size (catalog_supplier_sizes) — listed sizes win; "ไซส์อื่น" covers the rest
-//   2. a supplier set on the page for the whole model (catalog_suppliers) — e.g. PK 501/1 → J.BIG
-//   3. the sheet's ร้านค้า column (BB-style tabs), unless it is a status such as "เลิกผลิต"
-//   4. BB (โบ๊เบ๊, many suppliers; every product must be ordered from one) without a supplier → "BB · ยังไม่ระบุร้าน"
-//   5. other tabs → the warehouse itself (PK, CM, CN …)
-// 501/1 size 38+ → J.BIG is not a special case here: those sizes are their own catalog rows (BB, ร้านค้า J.BIG)
-// or a size rule ("38+") an admin saved. A size rule names a warehouse tab (PK) as that warehouse's sheet.
-// Rows whose SKU is missing or not in the catalog go to "ตรวจสอบ". Shared by the page and the tests.
+//   1. a row moved by hand on this round (applyMoves) — overrides everything below
+//   2. พี่เปีย / GoSell stock, while that balance lasts (stockPlacer; not groupOf)
+//   3. a size rule for this model + size (catalog_supplier_sizes) — listed sizes win; "ไซส์อื่น" covers the rest
+//   4. a supplier set on the page for the whole model (catalog_suppliers, "จำไว้ทุกวัน")
+//   5. an owner route (ownerRoutes.ts) — the standing list, ahead of the sheet and the warehouse tab
+//   6. the sheet's ร้านค้า column (BB-style tabs), unless it is a status such as "เลิกผลิต"
+//   7. BB without a supplier → owner route 5 sends these to J.BIG, so "BB · ยังไม่ระบุร้าน" stays empty unless that rule is removed
+//   8. other tabs → the warehouse itself (PK, CM, CN …)
+// A marketplace SKU that is not in the catalog can still hit an owner route from its name (101/1, L68, …). Anything
+// else with no catalog row goes to "ตรวจสอบ". Shared by the page and the tests.
 
 import { cleanSku, COLOR_NAMES, compareSize, normSizeToken, overrideOf, SHOP_STATUSES, skuKey, spuOf, type CatalogRow } from './catalog.ts';
+import { isJewelryRow, jewelryTwinSku, matchOwnerRoute, PACK_GROUP, type RouteCtx } from './ownerRoutes.ts';
 import { buildXlsx, S, type Cell, type Sheet } from './xlsxWrite.ts';
 
 export type GroupKind = 'supplier' | 'warehouse' | 'unassigned' | 'review';
@@ -266,6 +269,14 @@ export function makeLookup(rows: CatalogRow[], suppliers: Map<string, string>, p
     const r = base.get(skuKey(sku));
     if (r && (force.has(alias) || !map.has(alias))) map.set(alias, r);
   }
+  // Jewelry SKUs are written JW or CJ for the same item (tab JW, location CJ). Either spelling finds the row.
+  for (const r of [...map.values()]) {
+    if (!isJewelryRow(r)) continue;
+    const twin = jewelryTwinSku(r.sku);
+    if (!twin) continue;
+    const k = skuKey(twin);
+    if (!map.has(k)) map.set(k, r);
+  }
   const byProduct = new Map<string, SizeRule[]>();
   for (const rule of sizeRules) {
     const list = byProduct.get(rule.product) ?? [];
@@ -280,16 +291,49 @@ function destOf(shop: string, warehouses: Set<string>): { group: string; kind: G
   return warehouses.has(shop) ? { group: shop, kind: 'warehouse', note: '' } : { group: shop, kind: 'supplier', note: '' };
 }
 
-/** Where one catalog row is ordered from. */
+function routeContext(r: CatalogRow): RouteCtx {
+  const status = !!(r.shop && SHOP_STATUSES.has(r.shop));
+  return {
+    sku: r.sku, code: r.code, name: r.name, option: '', size: r.size || sizeFromSku(r.sku), tab: r.tab, wh: r.wh,
+    shop: status ? '' : r.shop, sheetStatus: status ? r.shop : '', inCatalog: true,
+  };
+}
+
+function routeContextFromItem(it: OrderItem): RouteCtx {
+  const sku = cleanSku(it.sku);
+  const opt = optionParts(it.option);
+  return {
+    sku, code: '', name: it.name, option: it.option, size: (sku ? sizeFromSku(sku) : '') || opt.size,
+    tab: '', wh: '', shop: '', sheetStatus: '', inCatalog: false,
+  };
+}
+
+/**
+ * Where one catalog row is ordered from. A size rule or a supplier saved on the page wins; otherwise an owner
+ * route (ownerRoutes.ts); otherwise the sheet, then the warehouse tab.
+ */
 export function groupOf(r: CatalogRow, lookup: Lookup): { group: string; kind: GroupKind; note: string } {
   const product = `${r.tab}|${spuOf(r.sku)}`;
   const sized = sizeRuleShop(lookup.sizeRules.get(product) ?? [], r.size);
   if (sized) return destOf(sized, lookup.warehouses);
   const set = lookup.suppliers.get(product);
   if (set) return { group: set, kind: 'supplier', note: '' };
+  const owned = matchOwnerRoute(routeContext(r), lookup.warehouses);
+  if (owned) return { group: owned.group, kind: owned.kind, note: owned.why };
   if (r.shop && !SHOP_STATUSES.has(r.shop)) return { group: r.shop, kind: 'supplier', note: '' };
   if (lookup.supplierTabs.has(r.tab)) return { group: `${r.tab} · ยังไม่ระบุร้าน`, kind: 'unassigned', note: r.shop ? `ชีต: ${r.shop}` : '' };
   return { group: r.tab, kind: 'warehouse', note: '' };
+}
+
+/** BB (or another supplier tab) with nobody's shop yet: no size rule, no supplier saved on the page, no sheet shop.
+ *  The order sheet still sends it to J.BIG (owner route bb-no-shop). The todo lists it so a shop can be named. */
+export function needsSupplier(r: CatalogRow, lookup: Lookup): boolean {
+  if (!lookup.supplierTabs.has(r.tab)) return false;
+  const product = `${r.tab}|${spuOf(r.sku)}`;
+  if (sizeRuleShop(lookup.sizeRules.get(product) ?? [], r.size)) return false;
+  if (lookup.suppliers.get(product)) return false;
+  if (r.shop && !SHOP_STATUSES.has(r.shop)) return false;
+  return true;
 }
 
 /** What the sheet calls the product: the supplier's own code when ordering from a supplier, else code + colour. */
@@ -445,7 +489,10 @@ export function buildLines(items: OrderItem[], lookup: Lookup, place?: (it: Orde
   for (const it of items) {
     const r = it.sku ? lookup.rows.get(skuKey(it.sku)) : undefined;
     if (!r) {
-      // Invisible characters removed, so "5012-PK-NV-30" and "5012-PK-NV-30\u200b" are one row (as the server sees them)
+      // Invisible characters removed, so "5012-PK-NV-30" and "5012-PK-NV-30\u200b" are one row (as the server sees them).
+      // A marketplace id can still match an owner route from the product name (101/1, L68, …).
+      const owned = matchOwnerRoute(routeContextFromItem(it), lookup.warehouses);
+      if (owned) { add(lineFromUnknown(it, owned), it.qty, it); continue; }
       const sku = cleanSku(it.sku);
       const what = it.option || it.name.slice(0, 60);
       add({
@@ -461,12 +508,31 @@ export function buildLines(items: OrderItem[], lookup: Lookup, place?: (it: Orde
     // พี่เปีย / GoSell already claimed this piece. PK stock only splits a line that was going to the PK sheet.
     const parts = !placed && pk ? pk.split(it, r, g.group) : null;
     if (parts) {
-      for (const part of parts) add({ ...base, group: part.group, kind: part.kind, note: part.note, label: labelFor(r, part.kind, lookup) }, part.qty, it, r);
+      for (const part of parts) {
+        // The short part keeps "สต็อก PK ไม่พอ". The part that stays on PK keeps the owner-route reason.
+        const note = part.note || g.note;
+        add({ ...base, group: part.group, kind: part.kind, note, label: labelFor(r, part.kind, lookup) }, part.qty, it, r);
+      }
     } else {
       add({ ...base, group: g.group, kind: g.kind, note: g.note, label: labelFor(r, g.kind, lookup) }, it.qty, it, r);
     }
   }
   return [...lines.values()];
+}
+
+/** A row the catalog does not know, already assigned by an owner route. Our own SKU format names itself; a marketplace id uses what the customer ordered. */
+function lineFromUnknown(it: OrderItem, owned: { group: string; kind: GroupKind; why: string }): PurchaseLine {
+  const sku = cleanSku(it.sku);
+  const opt = optionParts(it.option);
+  const size = (sku ? sizeFromSku(sku) : '') || opt.size;
+  const parts = sku.split('-');
+  const our = !!sku && isOurSku(sku);
+  const sized = our && parts.length >= 4;
+  const label = our ? (sized ? parts.slice(0, -1).join('-') : sku) : (opt.model || it.name.trim().slice(0, 60) || sku || '(ไม่มี SKU)');
+  return {
+    group: owned.group, kind: owned.kind, sku: sku || `?${it.name.slice(0, 60)} · ${it.option}`, tab: '', product: '',
+    label, size, qty: 0, note: owned.why, orders: [],
+  };
 }
 
 /**
@@ -543,12 +609,39 @@ export function sheetRows(g: PurchaseGroup): SheetRow[] {
       continue;
     }
     if (l.label !== last) { band++; last = l.label; }
-    out.push({ label: l.label, size: l.size, qty: l.qty, band, note: l.note === PK_SHORT_NOTE ? '' : l.note, orders: [...(l.orders ?? [])], stores: { ...(l.stores ?? {}) } });
+    out.push({ label: l.label, size: l.size, qty: l.qty, band, note: sheetReason(l.note), orders: [...(l.orders ?? [])], stores: { ...(l.stores ?? {}) } });
   }
   return out;
 }
 
 export const KIND_LABEL: Record<GroupKind, string> = { supplier: 'ร้านค้า', warehouse: 'โกดัง', unassigned: 'พบ SKU · ยังไม่มีร้าน', review: 'ต้องตรวจสอบ' };
+
+/** Pill / summary word. แพคของPK is packed in the shop, not ordered from a warehouse. */
+export function groupKindLabel(name: string, kind: GroupKind): string {
+  return name === PACK_GROUP ? 'แพคในร้าน' : KIND_LABEL[kind];
+}
+
+/**
+ * What the printed หมายเหตุ cell can hold: one short line. The full reason (including "ชีต: เลิกผลิต") stays on
+ * screen. "สต็อก PK ไม่พอ" stays off the sheet sent to the shop.
+ */
+export function sheetReason(note: string): string {
+  if (!note || note === PK_SHORT_NOTE) return '';
+  const head = note.split(' · ')[0];
+  if (head.startsWith('กฎ:')) return head.length <= 16 ? head : '';
+  return note;
+}
+
+/** Sheets of one "พิมพ์ทุกร้าน" click: every card except ตรวจสอบ. One round id, however many stores. */
+export function printAllJob(groups: PurchaseGroup[], date: string, round: number): { roundId: string; sheets: PurchaseGroup[] } {
+  return { roundId: `${date}#${round}`, sheets: groups.filter((g) => g.kind !== 'review') };
+}
+
+/** "ส.ประสาน 2-12 รอบ3.pdf" — the file inside the per-store zip. */
+export function storePdfName(store: string, date: string, round: number): string {
+  const safe = store.replace(/[\\/:*?"<>|]/g, '-').replace(/\s+/g, ' ').trim();
+  return `${safe} ${dayMonth(date)} ${roundFile(round)}.pdf`;
+}
 
 // ---- Excel ----
 
@@ -578,7 +671,7 @@ export async function orderWorkbook(groups: PurchaseGroup[], date: string, round
       [{ v: `ใบสั่งสินค้า ${thaiShortDate(date)} ${roundLabel(round)}`, s: S.bold }],
       [],
       ['ร้าน / โกดัง', 'ประเภท', 'รายการ', 'จำนวน'].map((v) => ({ v, s: S.head })),
-      ...groups.map((g) => [{ v: g.name, s: S.boxLeft }, { v: KIND_LABEL[g.kind], s: S.box }, { v: sheetRows(g).length, s: S.box }, { v: g.pieces, s: S.box }]),
+      ...groups.map((g) => [{ v: g.name, s: S.boxLeft }, { v: groupKindLabel(g.name, g.kind), s: S.box }, { v: sheetRows(g).length, s: S.box }, { v: g.pieces, s: S.box }]),
       [{ v: 'รวม', s: S.boxBold }, { v: '', s: S.box }, { v: '', s: S.box }, { v: total, s: S.boxBold }],
     ],
     cols: [30, 16, 10, 10],
@@ -780,7 +873,7 @@ export async function paymentWorkbook(groups: PurchaseGroup[], missing: Map<stri
       [{ v: `สรุปยอดจ่ายร้าน ${thaiShortDate(date)} ${roundLabel(round)} (ภายใน ไม่ส่งร้าน)`, s: S.bold }],
       [],
       ['ร้าน / โกดัง', 'ประเภท', 'สั่ง', 'ของไม่มี', 'ได้จริง', 'ยอดเงิน', 'ยังไม่มีทุน (ชิ้น)'].map((v) => ({ v, s: S.head })),
-      ...totals.map((t) => [{ v: t.name, s: S.boxLeft }, { v: t.name === MISSING_GROUP ? 'สั่งข้างนอก' : KIND_LABEL[t.kind], s: S.box }, { v: t.ordered, s: S.box }, { v: t.missing, s: S.box }, { v: t.received, s: S.box }, { v: money(t.amount), s: S.box }, { v: t.unpriced || '', s: S.box }]),
+      ...totals.map((t) => [{ v: t.name, s: S.boxLeft }, { v: t.name === MISSING_GROUP ? 'สั่งข้างนอก' : groupKindLabel(t.name, t.kind), s: S.box }, { v: t.ordered, s: S.box }, { v: t.missing, s: S.box }, { v: t.received, s: S.box }, { v: money(t.amount), s: S.box }, { v: t.unpriced || '', s: S.box }]),
       [{ v: 'รวม', s: S.boxBold }, { v: '', s: S.box }, { v: sum('ordered'), s: S.boxBold }, { v: sum('missing'), s: S.boxBold }, { v: sum('received'), s: S.boxBold }, { v: money(sum('amount')), s: S.boxBold }, { v: sum('unpriced') || '', s: S.boxBold }],
     ],
     cols: [26, 16, 8, 10, 9, 14, 18],

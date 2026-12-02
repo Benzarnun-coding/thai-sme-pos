@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, type SalesData } from './api.ts';
 import { SHOP_STATUSES, skuKey, spuOf, webToRow, type CatalogRow } from './catalog.ts';
 import { num } from './fmt.ts';
-import { groupOf, labelFor, makeLookup, priceOf, SUPPLIER_TABS } from './purchase.ts';
+import { labelFor, makeLookup, needsSupplier, priceOf, SUPPLIER_TABS } from './purchase.ts';
 import { saleRows } from './sales.ts';
 import { HomeLogo, SiteNav } from './SiteNav.tsx';
 import { SkuMatch } from './SkuMatch.tsx';
@@ -54,7 +54,7 @@ export function TodoApp() {
       const key = `${r.tab}|${spuOf(r.sku)}`;
       const p = products.get(key) ?? { key, tab: r.tab, spu: spuOf(r.sku), label: labelFor(r, 'warehouse', lookup), qty: 0, row: r, unassigned: false };
       p.qty += s.qty;
-      if (groupOf(r, lookup).kind === 'unassigned') p.unassigned = true; // the same rule the order sheets use
+      if (needsSupplier(r, lookup)) p.unassigned = true; // no shop named yet; the order sheet sends these to J.BIG
       products.set(key, p);
     }
     return { products: [...products.values()].sort((a, b) => b.qty - a.qty), unknown: [...unknown.values()].sort((a, b) => b.qty - a.qty) };
@@ -161,7 +161,7 @@ export function TodoApp() {
         </table>
       </TodoCard>
 
-      <TodoCard title="สินค้าโบ๊เบ๊ที่ยังไม่ระบุร้าน" count={noSupplier.length} hint={`ใบสั่งจะไปอยู่ "BB · ยังไม่ระบุร้าน" · ตั้งร้านครั้งเดียวจำไว้ทุกวัน (ทั้งแคตตาล็อกยังไม่มีร้าน ${num(bbAll)} รุ่น)`}>
+      <TodoCard title="สินค้าโบ๊เบ๊ที่ยังไม่ระบุร้าน" count={noSupplier.length} hint={`ใบสั่งส่งไป J.BIG ตามกฎร้าน · ตั้งร้านที่นี่ถ้าอยากให้ไปร้านอื่น จำไว้ทุกวัน (ทั้งแคตตาล็อกยังไม่มีร้าน ${num(bbAll)} รุ่น)`}>
         <table className="data-table">
           <thead><tr><th>สินค้า</th><th className="num">ขายไป</th><th>สั่งจาก</th></tr></thead>
           <tbody>

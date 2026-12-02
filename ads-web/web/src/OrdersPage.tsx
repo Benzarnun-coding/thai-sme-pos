@@ -11,11 +11,14 @@ import { SkuMatch } from './SkuMatch.tsx';
 import { SHOP_STATUSES, skuKey, spuOf, thumb, webToRow, type CatalogRow } from './catalog.ts';
 import { SizeRulesCard } from './SizeRulesCard.tsx';
 import { num } from './fmt.ts';
+import { PACK_GROUP } from './ownerRoutes.ts';
 import {
-  applyMoves, moveKey, buildLines, dateFromFileName, optionParts, saleItems, orderColumns, orderText, paymentWorkbook, PRICE_SOURCE_LABEL, supplierTotals, withPrices, lineKey, MISSING_GROUP, missingGroup, dayMonth, groupLines, KIND_LABEL, makeLookup, groupOf, type Lookup, missingOrderColumns, orderWorkbook, readOrderItems,
+  applyMoves, moveKey, buildLines, dateFromFileName, optionParts, saleItems, orderColumns, orderText, paymentWorkbook, PRICE_SOURCE_LABEL, supplierTotals, withPrices, lineKey, MISSING_GROUP, missingGroup, dayMonth, groupLines, groupKindLabel, makeLookup, groupOf, type Lookup, missingOrderColumns, orderWorkbook, printAllJob, readOrderItems, storePdfName,
   PK_GROUP, PK_SHORT_NOTE, PK_SHORT_SHOP, pkFallback, sizeRulesFromMeta,
   FB_ROUND, roundFile, roundLabel, FACEBOOK_STORE, GOSELL_GROUP, isFacebookExport, isPiaFbSku, MANUAL_STORE, readFacebookItems, suggestSkus, remapLines, STOCK_GROUP, stockPlacer, orderBlocks, pictureBlocks, sheetRows, thaiShortDate, wantsPictures, type OrderBlock, type OrderItem, type ProductInfo, type PurchaseGroup, type PurchaseLine,
 } from './purchase.ts';
+import { storeSheetPdf } from './storePdf.ts';
+import { zip } from './zip.ts';
 import { orderPictureSheets, pictureSheets } from './pictureSheet.ts';
 import { Icon, Modal, useUi } from './ui.tsx';
 import { useCatalog } from './useCatalog.ts';
@@ -35,9 +38,9 @@ function todayBkk(): string {
   return new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
 }
 
-function download(bytes: Uint8Array, name: string) {
+function download(bytes: Uint8Array, name: string, type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  a.href = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type }));
   a.download = name.replace(/[\\/:*?"<>|]/g, '-');
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
@@ -176,7 +179,7 @@ export function OrdersApp() {
       return loc ? shop.get(`${loc}|${sku}`) ?? null : null;
     };
   }, [stock]);
-  const warehouses = useMemo(() => new Set([...(meta?.tabs ?? []).map((t) => t.tab), ...(stock?.items.length ? [STOCK_GROUP, GOSELL_GROUP] : [])]), [meta?.tabs, stock?.items.length]);
+  const warehouses = useMemo(() => new Set([...(meta?.tabs ?? []).map((t) => t.tab), PACK_GROUP, ...(stock?.items.length ? [STOCK_GROUP, GOSELL_GROUP] : [])]), [meta?.tabs, stock?.items.length]);
   // PK warehouse balance for lines the rules already sent to PK. The short part goes to ส.ประสาน.
   const pkRoute = useMemo(() => {
     const skus = new Set((stock?.items ?? []).filter((i) => i.locs.includes('pk')).map((i) => i.sku));
@@ -349,8 +352,22 @@ export function OrdersApp() {
   }
 
   async function print(only?: PurchaseGroup) {
+    // One save for the round (history + stock), then one print job. Never once per store.
     await save();
-    setPrinting(only ? [only] : groups.filter((g) => g.kind !== 'review'));
+    const sheets = only ? [only] : printAllJob(groups, date, round).sheets;
+    if (sheets.length) setPrinting(sheets);
+  }
+
+  async function downloadStoreZip() {
+    const job = printAllJob(groups, date, round);
+    if (!job.sheets.length) return;
+    setBusy('กำลังสร้าง PDF…');
+    try {
+      await save();
+      const files = new Map<string, Uint8Array>();
+      for (const g of job.sheets) files.set(storePdfName(g.name, date, round), await storeSheetPdf(g, date, round));
+      download(await zip(files), `ใบสั่ง ${dayMonth(date)} ${roundFile(round)}.zip`, 'application/zip');
+    } catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(''); }
   }
   useEffect(() => {
     if (!printing) return;
@@ -541,6 +558,7 @@ export function OrdersApp() {
               <li>โกดังที่มีร้านค้าในชีต (BB …) แยกใบตามคอลัมน์ ร้านค้า · โกดังอื่น (PK, CM, CN …) ใบละโกดัง</li>
               <li>เปลี่ยนร้านที่สั่งของรุ่นไหนก็ได้ในหน้านี้ (เช่น PK 501/1 → J.BIG) ระบบจำไว้ใช้วันต่อไป · เฉพาะบางไซส์ตั้งที่ "ร้านตามไซส์"</li>
               <li>SKU ที่ไม่มีในแคตตาล็อกไปอยู่ "ตรวจสอบ" พร้อมปุ่มเพิ่ม SKU</li>
+              <li>กฎร้านจัดให้ตอนอัปโหลด ก่อนร้านในชีต: รุ่น 101 → CM · 501 ไซส์ 38-44, L68 และ BB ที่ไม่มีร้าน → J.BIG · เครื่องประดับ → แพคของPK · 200 ไซส์ 28-36 → PK (สต็อก PK ไม่พอไป {PK_SHORT_SHOP})</li>
             </ul>
           </div>
         )}
@@ -599,11 +617,13 @@ export function OrdersApp() {
           <section className="card po-actions">
             <div>
               <h2>ใบสั่ง · ส่งร้าน</h2>
-              <p className="muted small">ไม่มีทุน/ยอดเงิน · Excel = ชีตสรุป + ชีตละร้าน · พิมพ์ = หน้าละร้าน เลือก "บันทึกเป็น PDF" เพื่อส่งทาง Line ได้{!viewing && canEdit ? ' · ระบบบันทึกประวัติให้เมื่อดาวน์โหลดหรือพิมพ์' : ''}</p>
+              <p className="muted small">ไม่มีทุน/ยอดเงิน · Excel = ชีตสรุป + ชีตละร้าน · พิมพ์ทุกร้าน = หน้าละร้านในงานพิมพ์เดียว (เลือก "บันทึกเป็น PDF") · PDF แยกร้าน = ไฟล์ละร้านใน ZIP เช่น ส.ประสาน 2-12 รอบ3{!viewing && canEdit ? ' · บันทึกประวัติและตัดสต็อกครั้งเดียวต่อรอบ รอบเดิมทับของเดิม' : ''}</p>
+              <p className="muted small">จัดร้านตามกฎใน ownerRoutes.ts ก่อนร้านในชีต: 101→CM · 501 ไซส์ 38-44, L68, BB ที่ไม่มีร้าน→J.BIG · เครื่องประดับ→แพคของPK · 200 ไซส์ 28-36→PK · ย้ายแถวทับได้เฉพาะรอบนี้ · จำไว้ทุกวันและกฎตามไซส์ยังชนะกฎนี้</p>
             </div>
             <div className="row-actions">
               <CopyOrdersButton orders={orderNumbersOf(lines)} label="คัดลอกเลขคำสั่งซื้อทั้งหมด" />
-              <button onClick={() => print()} disabled={!!busy}><Icon name="down" size={14} /> พิมพ์ / PDF ทุกใบ</button>
+              <button onClick={() => print()} disabled={!!busy || !groups.some((g) => g.kind !== 'review')}><Icon name="down" size={14} /> พิมพ์ทุกร้าน</button>
+              <button onClick={() => downloadStoreZip()} disabled={!!busy || !groups.some((g) => g.kind !== 'review')}>PDF แยกร้าน (ZIP)</button>
               <button className="primary" onClick={() => exportExcel()} disabled={!!busy}><Icon name="down" size={14} /> Excel ทุกใบ</button>
             </div>
           </section>
@@ -820,7 +840,7 @@ function GroupCard({ group: g, open, onToggle, found, missing, onMissing, onPric
         <button className="link po-group-title" onClick={onToggle} aria-expanded={open}>
           <Icon name="chevron" size={14} />
           <b>{g.name}</b>
-          <span className={`pill ${g.kind === 'review' || g.kind === 'unassigned' ? 'bad' : g.kind === 'supplier' ? 'on' : ''}`}>{KIND_LABEL[g.kind]}</span>
+          <span className={`pill ${g.kind === 'review' || g.kind === 'unassigned' ? 'bad' : g.kind === 'supplier' ? 'on' : ''}`}>{groupKindLabel(g.name, g.kind)}</span>
           <span className="muted small">{num(g.pieces)} ชิ้น · {num(rowsOnSheet)} รายการ</span>
           {missingHere > 0 && <span className="pill warn">ของไม่มี {num(missingHere)}</span>}
           {total && <span className="pill po-money" title="ยอดเงินของที่ได้จริง (ภายใน ไม่ส่งร้าน)">฿{num(total.amount)}{total.unpriced ? ` · ยังไม่มีทุน ${num(total.unpriced)} ชิ้น` : ''}</span>}
@@ -886,7 +906,8 @@ function GroupCard({ group: g, open, onToggle, found, missing, onMissing, onPric
                           {l.moved && <> <span className="pill warn">ย้ายมาจาก {l.from}</span></>}
                           {l.note === PK_SHORT_NOTE && <span className="pill warn">สต็อก PK ไม่พอ → {PK_SHORT_SHOP}</span>}
                           {l.moved && l.option && <div className="muted small">Bigseller: {l.option}</div>}
-                          {!l.moved && l.note && l.note !== PK_SHORT_NOTE && <span className="muted"> · {l.note}</span>}
+                          {!l.moved && l.note?.startsWith('กฎ:') && <span className="pill" title="กฎร้านตอนอัปโหลด · ย้ายแถวนี้ทับได้เฉพาะรอบนี้">{l.note}</span>}
+                          {!l.moved && l.note && !l.note.startsWith('กฎ:') && l.note !== PK_SHORT_NOTE && <span className="muted"> · {l.note}</span>}
                           {l.sheetNote && <div className="po-sheet-note" title="ข้อความในคอลัมน์ รหัสแทน (M) ของชีต · แสดงให้ทีมเห็นเท่านั้น ไม่พิมพ์ในใบสั่ง">หมายเหตุชีต: {l.sheetNote}</div>}
                         </>}
                       </td>
@@ -1120,7 +1141,7 @@ function PaymentRow({ total: t, payment, onPay }: {
   return (
     <tr className={done ? 'po-paid' : ''}>
       <td><b>{t.name}</b></td>
-      <td className="small muted">{t.name === MISSING_GROUP ? 'สั่งข้างนอก' : KIND_LABEL[t.kind]}</td>
+      <td className="small muted">{t.name === MISSING_GROUP ? 'สั่งข้างนอก' : groupKindLabel(t.name, t.kind)}</td>
       <td className="num">{num(t.ordered)}</td>
       <td className={`num ${t.missing ? 'warn' : ''}`}>{t.missing ? num(t.missing) : '—'}</td>
       <td className="num">{num(t.received)}</td>
@@ -1488,9 +1509,7 @@ function PictureModal({ group, date, round, info, orders, onClose }: {
 function PrintSheets({ groups, date, round }: { groups: PurchaseGroup[]; date: string; round: number }) {
   return (
     <div className="print-area">
-      {groups.map((g) => {
-        const showNote = g.kind === 'unassigned' || g.name === MISSING_GROUP;
-        return (
+      {groups.map((g) => (
           <div className="po-page" key={g.name}>
             <div className="po-page-head">
               <span>{thaiShortDate(date)}</span>
@@ -1505,15 +1524,14 @@ function PrintSheets({ groups, date, round }: { groups: PurchaseGroup[]; date: s
                   <tr key={ri} className={r.band % 2 === 0 ? 'shade' : ''}>
                     <td>{r.label}</td><td>{r.size}</td><td>{r.qty}</td>
                     <td className="orders">{r.orders.map((o) => <div key={o}>{orderText(o, r.stores)}</div>)}</td>
-                    <td>{showNote ? r.note : ''}</td>
+                    <td className="note">{r.note}</td>
                   </tr>
                 ))}
                 <tr className="total"><td>รวม</td><td /><td>{g.pieces}</td><td /><td /></tr>
               </tbody>
             </table>
           </div>
-        );
-      })}
+      ))}
     </div>
   );
 }
