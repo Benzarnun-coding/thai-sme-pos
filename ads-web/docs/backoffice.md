@@ -76,20 +76,26 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
   39-BB-MD-34 → 5011-PK-MD-34. From then on every page reads it as ours, so the two rows add up; the merged row says
   "รวม 39-BB-MD-34 · แยก" to undo. Ordinary matches (unknown SKUs) never override a catalog SKU; forced ones do.
 - "+ เพิ่มสินค้าร้านนี้" (idea #15, มอส): on each supplier / warehouse card, searches only that shop's products (`groupOf` = this card) and adds a typed line to the open round — same storage as "+ เพิ่มรายการเอง"; not on history views.
-- Where a row goes (`groupOf`): a size rule for this model + size (`catalog_supplier_sizes`, migration 0082) >
-  supplier set on the page for the whole model > sheet ร้านค้า (statuses like เลิกผลิต ignored) >
-  "BB · ยังไม่ระบุร้าน" (only BB must have a supplier, `SUPPLIER_TABS`) > the warehouse itself (PK, CM, CN, BBW …;
-  BBW products with นอร์ท still go to นอร์ท). Unknown SKUs → "ตรวจสอบ" (match, or add via `/catalog?q=SKU&add=1`);
-  their size comes from the SKU's last part, or Bigseller's option text after the last comma (`optionParts`).
+- Where a row goes (`groupOf`): a hand move on this round > พี่เปีย/GoSell stock while the balance lasts >
+  a size rule (`catalog_supplier_sizes`, migration 0082) > a supplier saved on the page ("จำไว้ทุกวัน") >
+  an owner route (`web/src/ownerRoutes.ts`, `OWNER_ROUTES` — edit that list) > sheet ร้านค้า (statuses like เลิกผลิต ignored) >
+  "BB · ยังไม่ระบุร้าน" (only if the BB owner route is removed; `SUPPLIER_TABS`) > the warehouse itself (PK, CM, CN, BBW …;
+  BBW products with นอร์ท still go to นอร์ท). Owner routes, first match: jewelry (tab JW, or SKU warehouse JW/CJ,
+  including the other spelling so `CWRI39-CJ-GD-10` finds `CWRI39-JW-GD-10`) → แพคของPK; model 101 / 101/x / SKU stem
+  1011-… (not a size 1011) → CM; 501/1–3 (stems 5011, 5012, 5013, any warehouse) sizes 38–44 → J.BIG; any L68 → J.BIG;
+  200, 200-3, 200-4, 200-5 sizes 28–36 → PK; BB with no shop → J.BIG. The line's note is the rule (`กฎ: …`), shown on
+  screen; the printed หมายเหตุ cell gets that short text. A marketplace SKU can match from its product name.
+  Unknown SKUs that match nothing → "ตรวจสอบ" (match, or add via `/catalog?q=SKU&add=1`); their size comes from the
+  SKU's last part, or Bigseller's option text after the last comma (`optionParts`). No migration: the list is code.
 - Size rules (Max 2026-12-02, "ร้านตามไซส์" on this page): one model can send a listed size set to one shop and,
   optionally, every other size to a second shop ("ไซส์อื่น"). A listed size wins over the model rule (จำไว้ทุกวัน);
   sizes not listed use "ไซส์อื่น" when that is set, otherwise the model rule, otherwise the sheet. A size rule that
   names a warehouse tab (PK) is that warehouse's sheet; the model rule stays a supplier, as before. Tokens: `28`
   exact, `38+` every numeric size from 38 up (an exact size still wins). Several colours of one code can be saved
   together. `PUT /api/catalog/supplier-sizes` replaces the size rules of the models it names (`rules: []` clears
-  them) and does not touch `catalog_suppliers`. 501/1 size 38+ → J.BIG is not a special case in code: those sizes
-  are BB catalog rows whose ร้านค้า is J.BIG (or a `38+` rule saved on that model). A rule on the PK product does
-  not move the BB rows.
+  them) and does not touch `catalog_suppliers`. A size rule or "จำไว้ทุกวัน" still beats an owner route (delete that
+  saved rule if the standing list should win). 501/1–3 sizes 38–44 → J.BIG and 200 sizes 28–36 → PK are owner routes
+  now, so they apply with no size rule saved. A rule on the PK product does not move the BB rows of a different code.
 - PK stock short (same card, same day): a line already routed to the PK sheet, for a SKU the PK warehouse tracks,
   after PK's starting balance and only on a round dated after that day. What is on hand stays on the PK sheet; the
   rest of that order line goes to ส.ประสาน (`PK_SHORT_SHOP`, note "สต็อก PK ไม่พอ" on screen, blank on the sheet
@@ -98,6 +104,11 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
   ส.ประสาน again). Reopening this same round adds back what this round already cut, so the split does not grow.
   A hand move still overrides it for that round. No split until PK has a starting balance, and none for a SKU PK
   does not track.
+- Print all (`พิมพ์ทุกร้าน`): one print job, each store on its own page (same sheet as the per-card พิมพ์ button),
+  header date / store / round. `PDF แยกร้าน (ZIP)` downloads one PDF per store named `<store> <d-m> <round>`
+  (ส.ประสาน 2-12 รอบ3). Both call `save()` once for the round (`printAllJob.roundId` is `date#round`); a second click
+  of the same lines does not save again, and saving the same date+round replaces the row and re-cuts stock for that
+  id rather than adding a second cut. ตรวจสอบ is not printed.
 - Moves: any row, any group, also in a reopened round, can go to any supplier/warehouse for that round only
   (`applyMoves`, keyed by group + SKU (`moveKey`) so a SKU split between พี่เปีย and a shop moves one row at a time (QA B1 2026-10-21), rows meeting in one group merge; "ย้อนกลับไป …" undoes; whole group at once, or only the rows ticked in the group's first column — idea #6); "จำไว้ทุกวัน" also sets the product's
   supplier. A reopened round saves itself after each change.

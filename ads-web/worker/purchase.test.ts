@@ -53,9 +53,8 @@ test('suppliers for BB, warehouses for the rest, ตรวจสอบ for unkno
   const groups = groupLines(buildLines(readOrderItems(RAW), makeLookup(CATALOG, new Map())));
   const by = Object.fromEntries(groups.map((g) => [g.name, g]));
   assert.deepEqual(groups.map((g) => [g.name, g.kind, g.pieces]), [
+    ['J.BIG', 'supplier', 3],
     ['แพลนเนท', 'supplier', 2],
-    ['J.BIG', 'supplier', 1],
-    ['BB · ยังไม่ระบุร้าน', 'unassigned', 2],
     ['PK', 'warehouse', 7],
     ['ตรวจสอบ', 'review', 4],
   ]);
@@ -65,7 +64,8 @@ test('suppliers for BB, warehouses for the rest, ตรวจสอบ for unkno
   assert.deepEqual(order, ['1306-36', '1306-4', '2003', '501/1', 'L68ดำ(ซิป)', 'ดำJ-013'], 'same order as the printed J.BIG sheet');
   assert.equal(by['J.BIG'].lines[0].label, '1306-4 โอวัลติน', 'our code + colour (the supplier code 1306-4 is the same, so not repeated)');
   assert.equal(by['แพลนเนท'].lines[0].label, 'J41-2 ดำ');
-  assert.equal(by['BB · ยังไม่ระบุร้าน'].lines.find((l) => l.sku === 'OLD-BB-BL-30')!.note, 'ชีต: เลิกผลิต');
+  assert.equal(by['J.BIG'].lines.find((l) => l.sku === 'OLD-BB-BL-30')!.note, 'กฎ: BB→J.BIG · ชีต: เลิกผลิต');
+  assert.equal(by['J.BIG'].lines.find((l) => l.sku === '8000-BB-LB-30')!.note, 'กฎ: BB→J.BIG');
   const review = by['ตรวจสอบ'];
   assert.deepEqual(review.lines.map((l) => l.label).sort(), ['(ไม่มี SKU)', '(ไม่มี SKU)', '2004-BB-BI-38']);
   assert.equal(sheetRows(review).length, 3, 'review rows are never merged');
@@ -74,8 +74,8 @@ test('suppliers for BB, warehouses for the rest, ตรวจสอบ for unkno
 test('a supplier set on the page moves a PK model to that supplier', () => {
   const groups = groupLines(buildLines(readOrderItems(RAW), makeLookup(CATALOG, new Map([['PK|5011-PK-MD', 'J.BIG']]))));
   const jbig = groups.find((g) => g.name === 'J.BIG')!;
-  assert.equal(jbig.pieces, 5);
-  assert.deepEqual(sheetRows(jbig).map((r) => `${r.label}/${r.size}×${r.qty}`), ['1306-4 โอวัลติน/30×1', '501/1 มิดไนท์/30×3', '501/1 มิดไนท์/32×1']);
+  assert.equal(jbig.pieces, 7, 'the PK model, plus BB rows that have no shop');
+  assert.deepEqual(sheetRows(jbig).map((r) => `${r.label}/${r.size}×${r.qty}`), ['1306-4 โอวัลติน/30×1', '501/1 มิดไนท์/30×3', '501/1 มิดไนท์/32×1', '8000/11 น้ำตาลอ่อน/30×1', 'OLD ดำ/30×1']);
   assert.equal(groups.find((g) => g.name === 'PK')!.pieces, 3);
 });
 
@@ -83,8 +83,8 @@ test('the workbook has a summary and one sheet per group', async () => {
   const groups = groupLines(buildLines(readOrderItems(RAW), makeLookup(CATALOG, new Map())));
   const files = await unzip(await orderWorkbook(groups, '2026-10-13', 2));
   const wb = new TextDecoder().decode(files.get('xl/workbook.xml'));
-  assert.deepEqual([...wb.matchAll(/<sheet name="([^"]+)"/g)].map((m) => m[1]), ['สรุป', 'แพลนเนท', 'J.BIG', 'BB · ยังไม่ระบุร้าน', 'PK', 'ตรวจสอบ']);
-  const pk = new TextDecoder().decode(files.get('xl/worksheets/sheet5.xml'));
+  assert.deepEqual([...wb.matchAll(/<sheet name="([^"]+)"/g)].map((m) => m[1]), ['สรุป', 'J.BIG', 'แพลนเนท', 'PK', 'ตรวจสอบ']);
+  const pk = new TextDecoder().decode(files.get('xl/worksheets/sheet4.xml'));
   assert.ok(pk.includes('13/10/69') && pk.includes('รอบ 2') && pk.includes('501/1 มิดไนท์'));
   assert.ok(pk.includes('<v>7</v>'), 'total pieces');
 });
@@ -184,11 +184,12 @@ test('only BB needs a supplier; BBW without one goes to the BBW sheet, with one 
   ];
   const items = readOrderItems([{ SKU: 'LCP-BBW-OL-2XL', 'จำนวน': '1' }, { SKU: '411-BBW-SB-M', 'จำนวน': '1' }, { SKU: 'X-BBW-BL-M', 'จำนวน': '1' }, { SKU: '8000-BB-LB-30', 'จำนวน': '1' }]);
   const groups = groupLines(buildLines(items, makeLookup(rows, new Map())));
-  assert.deepEqual(groups.map((g) => [g.name, g.kind, g.lines.map((l) => l.sku).join(',')]), [
-    ['นอร์ท', 'supplier', '411-BBW-SB-M'],
-    ['BB · ยังไม่ระบุร้าน', 'unassigned', '8000-BB-LB-30'],
-    ['BBW', 'warehouse', 'LCP-BBW-OL-2XL,X-BBW-BL-M'],
-  ]);
+  const by = Object.fromEntries(groups.map((g) => [g.name, g]));
+  assert.equal(by['นอร์ท'].lines.map((l) => l.sku).join(','), '411-BBW-SB-M');
+  assert.equal(by['J.BIG'].kind, 'supplier');
+  assert.equal(by['J.BIG'].lines.map((l) => l.sku).join(','), '8000-BB-LB-30', 'BB with no shop goes to J.BIG');
+  assert.equal(by['BB · ยังไม่ระบุร้าน'], undefined);
+  assert.equal(by.BBW.lines.map((l) => l.sku).sort().join(','), 'LCP-BBW-OL-2XL,X-BBW-BL-M');
 });
 
 test('any row can be moved to any supplier or warehouse for the round, typed or picked', async () => {
@@ -377,15 +378,20 @@ test('a name typed for a product replaces code + colour on every sheet, every si
   assert.equal(pia.lines[0].label, 'ยีนส์ 501 มิดไนท์ (ใหม่)');
 });
 
-test('a Lazada SKU moved out of ตรวจสอบ is named by what the customer ordered, not by Lazada\'s id', async () => {
+test('a marketplace SKU whose name is 101/1 goes to CM; a move on this round overrides that', async () => {
   const { applyMoves, isOurSku } = await import('../web/src/purchase.ts');
   assert.ok(isOurSku('2004-BB-BI-38') && isOurSku('PK004-CN-BL-L') && isOurSku('DF-BB-BL-32'));
   assert.ok(!isOurSku('5409161349-1729665190325-32'), 'Lazada id');
   const items = readOrderItems([{ 'ร้านค้า BigSeller': 'PK JEANS', SKU: '5409161349-1729665190325-32', 'ชื่อตัวเลือก': '101/1 สีดำ, 32', 'จำนวน': '1', 'หมายเลขคำสั่งซื้อ': '1123544675508045', 'ชื่อโลจิสติกส์': 'Lazada-TH-LEX' }]);
   const [line] = buildLines(items, makeLookup(CATALOG, new Map()));
-  assert.deepEqual([line.kind, line.size], ['review', '32']);
-  const [moved] = applyMoves([line], new Map([[line.sku, 'CM']]), new Set(['CM']));
-  assert.deepEqual([moved.label, moved.size, moved.kind, moved.option], ['101/1 สีดำ', '32', 'warehouse', '101/1 สีดำ, 32'], 'the CM sheet of 15/10 printed "5409161349-1729665190325"');
+  assert.deepEqual([line.group, line.kind, line.label, line.size], ['CM', 'warehouse', '101/1 สีดำ', '32'], 'a marketplace name 101/1 is model 101, not a review row');
+  assert.match(line.note, /^กฎ: 101/);
+  const [moved] = applyMoves([line], new Map([[line.sku, 'PK']]), new Set(['PK']));
+  assert.equal(moved.group, 'PK');
+  assert.equal(moved.moved, true);
+  assert.equal(moved.from, 'CM');
+  assert.equal(moved.note, '', 'a move on this round clears the rule reason');
+  assert.equal(moved.label, '101/1 สีดำ');
   // our own SKU format keeps naming by SKU
   const [ours] = buildLines(readOrderItems([{ SKU: '2004-BB-BI-38', 'ชื่อตัวเลือก': '200/4, 38', 'จำนวน': '1' }]), makeLookup(CATALOG, new Map()));
   assert.equal(applyMoves([ours], new Map([[ours.sku, 'J.BIG']]), new Set())[0].label, '2004-BB-BI');
@@ -482,7 +488,7 @@ test('PK stock shortfall keeps what is on hand and sends the rest to ส.ปร�
   const base = { skus: new Set([sku]), balance: new Map([[sku, 2]]), cuts: [], roundId: '2026-12-02#1', active: true };
   const split = run(base);
   assert.deepEqual(split.lines.map((l) => [l.group, l.kind, l.qty, l.orders, l.note]), [
-    ['PK', 'warehouse', 2, ['C1'], ''],
+    ['PK', 'warehouse', 2, ['C1'], 'กฎ: 200 28-36'],
     [PK_SHORT_SHOP, 'supplier', 3, ['C2'], PK_SHORT_NOTE],
   ]);
   assert.deepEqual(split.short, [[sku, 3]]);

@@ -832,6 +832,7 @@ label.button.primary { background: var(--accent); color: var(--accent-text); bor
   .po-sheet th { font-weight: 700; }
   .po-sheet td:first-child { text-align: center; }
   .po-sheet td.orders { font-family: Menlo, Consolas, monospace; font-size: 10.5px; text-align: left; line-height: 1.35; }
+  .po-sheet td.note { font-size: 10px; white-space: nowrap; }
   .po-sheet col.c-code { width: 27%; }
   .po-sheet col.c-size { width: 8%; }
   .po-sheet col.c-qty { width: 8%; }
