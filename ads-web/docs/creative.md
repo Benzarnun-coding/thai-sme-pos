@@ -263,10 +263,10 @@ Still by hand in phase 1: making the pictures, Max's ✅ per ad, closing the sal
     JPEG (the Worker can't resize; `output_compression 80`); then `checkImage`. From there the existing loop runs:
     image judge → autoSets (caption) → ad gate → Discord proposal → **Max's ✅ still opens the ad** (spend). A picture
     the check holds back still counts as that task tried. Audit `studio.image.ai.made` / `.error`.
-    **At least 4 a day** (Benz 2026-12-03 "ขั้นต่ำวันละ 4"): `brief` (`worker/grokLoop.ts`, `MIN_IMAGES_PER_DAY`)
-    asks for the goal's number or, if that is smaller, 4 minus the AI images made today (`usedToday`), within the free
+    **5–10 a day** (Benz 2026-12-03 "ทำวันละ 5-10 โพสต์ทุกวัน … อันไหนไม่เวิร์คมันก็ปิด ads เอง"): `brief`
+    (`worker/grokLoop.ts`, `MIN_IMAGES_PER_DAY` 5) asks for the goal's number or, if that is smaller, 5 minus the AI images made today (`usedToday`), within the free
     test slots after images/proposals already waiting. 2 Dec the goal was on pace, the brief asked for 0, no picture
-    was made and only 6 of 100 test slots ran.
+    was made and only 6 of 100 test slots ran. The ceiling is the daily cap `max_per_day`, set to 10 the same day.
     **The key** (Benz 2026-11-30, so Max needn't use a terminal): Settings page card "กุญแจ OpenAI" (owners) pastes
     it; `saveKey` asks OpenAI `GET /v1/models` first, then stores it in `app_secrets` (migration 0076, not `settings`,
     which goes whole to the page). Only the source and last 4 characters ever come back (`/api/openai-key`). Every
