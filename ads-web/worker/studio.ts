@@ -765,6 +765,12 @@ export interface ImageCheck {
 }
 
 /** The product's real photo: the catalog upload, else column J's link (allowed hosts only). */
+/** Cheap check (no download) that a product has a catalog photo the image AI can start from: a stored image or an allowed URL. */
+export async function hasProductPhoto(db: D1Database, code: string): Promise<boolean> {
+  const p = (await listProducts(db, code, true))[0];
+  return !!p && (!!p.image_key || !!(p.image_url && allowedImageUrl(p.image_url)));
+}
+
 export async function productPhoto(db: D1Database, code: string): Promise<{ data: Uint8Array; mime: string } | null> {
   const p = (await listProducts(db, code, true))[0];
   if (!p) return null;

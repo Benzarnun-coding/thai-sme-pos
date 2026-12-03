@@ -399,7 +399,9 @@ async function grokAdPress(i: any, env: Env, ctx: ExecutionContext, who: string,
 }
 
 /** What Grok should make today, from the month's goal gap (grokLoop.brief) — the card at the top of /studio. */
-async function loadBrief(env: Env) {
+/** `photoOnly`: tasks only for products with a catalog photo — the site's own image AI needs one (3 Dec 15:15: every
+ * task left was E200, which has none, so no picture was made); the /studio card for people keeps every product. */
+async function loadBrief(env: Env, opts: { photoOnly?: boolean } = {}) {
   const [goal, cfg, counts, fresh, products] = await Promise.all([
     loadGoal(env).catch(() => null), grokAds.loadStudioAds(env.DB),
     env.DB.prepare(`SELECT sum(status = 'running') running, sum(status = 'proposed') proposed, sum(status = 'done') done, sum(status = 'graduated') graduated FROM grok_ads`).first<{ running: number | null; proposed: number | null; done: number | null; graduated: number | null }>(),
@@ -423,7 +425,15 @@ async function loadBrief(env: Env) {
   const lessons = await loadLessons(env.DB, TASK_LABEL, studio.HOOKS, be).catch(() => null);
   const want = Math.max(0, (b as any).images_now ?? 0);
   const choice = await brain.loadBrainChoice(env.DB);
-  const tasks = planTasks({ free: want, ...ti, results: lessons?.images ?? [], explore: brain.applyFocus(products, choice.focus, choice.avoid).map((p) => ({ code: p.code, promo: p.promo ?? '' })), promos: new Map(products.map((p) => [lc(p.code), p.promo ?? ''] as [string, string]).filter(([, v]) => v)) });
+  let explore = brain.applyFocus(products, choice.focus, choice.avoid).map((p) => ({ code: p.code, promo: p.promo ?? '' }));
+  let winners = ti.winners;
+  if (opts.photoOnly) {
+    const seen = new Map<string, Promise<boolean>>();
+    const has = (c: string) => { const k = lc(c); if (!seen.has(k)) seen.set(k, studio.hasProductPhoto(env.DB, c).catch(() => false)); return seen.get(k)!; };
+    const keep = async <T extends { code: string }>(l: T[]) => { const ok = await Promise.all(l.map((x) => has(x.code))); return l.filter((_, n) => ok[n]); };
+    [explore, winners] = await Promise.all([keep(explore), keep(winners)]);
+  }
+  const tasks = planTasks({ free: want, ...ti, winners, results: lessons?.images ?? [], explore, promos: new Map(products.map((p) => [lc(p.code), p.promo ?? ''] as [string, string]).filter(([, v]) => v)) });
   return { ...b, month: goal?.month ?? null, products: rows, tasks, lessons, task_labels: TASK_LABEL, variables: VARIABLES.map((v) => ({ key: v.key, label: v.label })), voice: await studio.customerVoice(env.DB).catch(() => '') };
 }
 
@@ -433,7 +443,7 @@ async function studioCron(env: Env, limit = 2): Promise<void> {
   // The site makes one picture itself for the first task of "งานวันนี้ของ Grok" (OpenAI; off without OPENAI_API_KEY).
   const ai = await imageAi.withOpenAiKey(env);
   if (ai.OPENAI_API_KEY) {
-    const made = await loadBrief(env).then((b) => imageAi.autoImage(ai, b.tasks, {
+    const made = await loadBrief(env, { photoOnly: true }).then((b) => imageAi.autoImage(ai, b.tasks, {
       prompt: (code, styleId) => studio.learnedImagePrompt(env, code, styleId).then((r) => r.prompt),
       productName: (code) => studio.listProducts(env.DB, code, true).then((l) => l[0]?.name ?? ''),
       check: (id) => studio.checkImage(env, id),
