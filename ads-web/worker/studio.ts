@@ -764,23 +764,32 @@ export interface ImageCheck {
   verdict: 'pass' | 'check' | 'fail'; summary: string;
 }
 
-/** The product's real photo: the catalog upload, else column J's link (allowed hosts only). */
-/** Cheap check (no download) that a product has a catalog photo the image AI can start from: a stored image or an allowed URL. */
-export async function hasProductPhoto(db: D1Database, code: string): Promise<boolean> {
-  const p = (await listProducts(db, code, true))[0];
-  return !!p && (!!p.image_key || !!(p.image_url && allowedImageUrl(p.image_url)));
-}
-
-export async function productPhoto(db: D1Database, code: string): Promise<{ data: Uint8Array; mime: string } | null> {
+/** Where a product's real photo comes from: a picture uploaded on the web, else a link pasted on the web, else column J
+ * (allowed hosts only for links). Benz 2026-12-03: links pasted on the web used to be skipped by the image AI. */
+async function photoSource(db: D1Database, code: string): Promise<{ bytes?: { data: Uint8Array; mime: string }; url?: URL } | null> {
   const p = (await listProducts(db, code, true))[0];
   if (!p) return null;
   if (p.image_key) {
-    const row = await db.prepare('SELECT full, mime FROM catalog_images WHERE key = ?').bind(p.image_key).first<{ full: ArrayBuffer | number[] | null; mime: string | null }>();
-    if (row?.full && row.mime) return { data: row.full instanceof ArrayBuffer ? new Uint8Array(row.full) : Uint8Array.from(row.full), mime: row.mime };
+    const row = await db.prepare('SELECT full, mime, url FROM catalog_images WHERE key = ?').bind(p.image_key).first<{ full: ArrayBuffer | number[] | null; mime: string | null; url: string | null }>();
+    if (row?.full && row.mime) return { bytes: { data: row.full instanceof ArrayBuffer ? new Uint8Array(row.full) : Uint8Array.from(row.full), mime: row.mime } };
+    const u = row?.url ? allowedImageUrl(row.url) : null;
+    if (u) return { url: u };
   }
   const u = p.image_url ? allowedImageUrl(p.image_url) : null;
-  if (!u) return null;
-  const res = await fetch(u.toString(), { signal: AbortSignal.timeout(15_000) }).catch(() => null);
+  return u ? { url: u } : null;
+}
+
+/** Cheap check (no download) that a product has a photo the image AI can start from. */
+export async function hasProductPhoto(db: D1Database, code: string): Promise<boolean> {
+  return !!(await photoSource(db, code));
+}
+
+/** The product's real photo, as bytes. */
+export async function productPhoto(db: D1Database, code: string): Promise<{ data: Uint8Array; mime: string } | null> {
+  const src = await photoSource(db, code);
+  if (!src) return null;
+  if (src.bytes) return src.bytes;
+  const res = await fetch(src.url!.toString(), { signal: AbortSignal.timeout(15_000) }).catch(() => null);
   if (!res?.ok) return null;
   const data = new Uint8Array(await res.arrayBuffer());
   const mime = imageType(data);
