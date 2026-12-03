@@ -2,7 +2,7 @@
 // product cost, ad spend, profit — with the working for each row and a CSV for Excel.
 
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { api, WINDOW_LABEL, type ActualSales, type ConversionCampaign, type Overview, type P365FetchJob, type P365Upload, type ReferralSummary, type SalesRow, type UploadedOrder, type Window } from './api.ts';
+import { api, WINDOW_LABEL, type ActualSales, type ConversionCampaign, type Overview, type P365FetchJob, type P365Upload, type ReferralSummary, type Role, type SalesRow, type UploadedOrder, type Window } from './api.ts';
 import { readFirstSheet } from './xlsx.ts';
 import { stageLabel } from './actions.tsx';
 import { baht, num, profitTone, roasTone, when } from './fmt.ts';
@@ -531,7 +531,7 @@ function P365UploadCard({ window, onUploaded, campaignName }: { window: Window; 
     try {
       const res = await api.p365Upload(pending.orders);
       const c = Object.values(res.credits).reduce((t, x) => ({ customer: t.customer + x.customer, exact: t.exact + x.exact, approx: t.approx + x.approx, none: t.none + x.none }), { customer: 0, exact: 0, approx: 0, none: 0 });
-      toast(`บันทึก ${res.orders} ออเดอร์ (${res.dates.join(', ')}) · จับคู่แอดได้ ${c.customer + c.exact + c.approx} · ไม่ทราบแอด ${c.none}${res.skipped ? ` · ไม่นับใบเปลี่ยนของ ${res.skipped}` : ''}${res.errors.length ? ` · ข้าม ${res.errors.length} แถว` : ''}${res.costs?.changed ? ` · ปรับทุนตาม Page365 ${res.costs.changed} ไซส์` : ''}${res.costs?.missing.length ? ` · ไม่มีในแคตตาล็อก ${res.costs.missing.length} รุ่น` : ''}`, 'ok');
+      toast(`บันทึก ${res.orders} ออเดอร์ (${res.dates.join(', ')}) · จับคู่แอดได้ ${c.customer + c.exact + c.approx} · ไม่ทราบแอด ${c.none}${res.skipped ? ` · ไม่นับใบเปลี่ยนของ ${res.skipped}` : ''}${res.excluded?.length ? ` · ไม่นับบิล #${res.excluded.join(' #')}` : ''}${res.errors.length ? ` · ข้าม ${res.errors.length} แถว` : ''}${res.costs?.changed ? ` · ปรับทุนตาม Page365 ${res.costs.changed} ไซส์` : ''}${res.costs?.missing.length ? ` · ไม่มีในแคตตาล็อก ${res.costs.missing.length} รุ่น` : ''}`, 'ok');
       setPending(null);
       await load();
       onUploaded();
@@ -578,7 +578,7 @@ function P365UploadCard({ window, onUploaded, campaignName }: { window: Window; 
           <h2>ไฟล์ออเดอร์จาก Page365</h2>
           <p className="muted small">
             ทุกเช้า export ออเดอร์ของเมื่อวานจาก Page365 <b>ด้วยตัวกรองเดียวกับที่ใช้ทำชีต "รวม"</b> แล้วอัปโหลดที่นี่ (.xlsx) → วันนั้นใช้ยอด ทุน และจำนวนตัวจริงแทนการประมาณ และจับคู่แต่ละออเดอร์กับแอด
-            · ผู้รับผิดชอบ: <b>เคน</b> (ทุกเช้า) · ใบ "เปลี่ยนของ" ราคา 0 ไม่นับเป็นออเดอร์ · อัปโหลดซ้ำวันเดิมได้ (แทนที่ของเดิม) · เก็บเฉพาะตัวเลขและรหัสสินค้า ไม่เก็บชื่อ เบอร์ ที่อยู่
+            · ผู้รับผิดชอบ: <b>เคน</b> (ทุกเช้า) · ใบ "เปลี่ยนของ" ราคา 0 และบิลที่ตั้งว่าไม่นับ ไม่เข้ายอด · อัปโหลดซ้ำวันเดิมได้ (แทนที่ของเดิม) · เก็บเฉพาะตัวเลขและรหัสสินค้า ไม่เก็บชื่อ เบอร์ ที่อยู่
           </p>
         </div>
         <label className={`button ${busy ? 'disabled' : ''}`} style={{ cursor: busy ? 'wait' : 'pointer', whiteSpace: 'nowrap' }}>
@@ -624,7 +624,70 @@ function P365UploadCard({ window, onUploaded, campaignName }: { window: Window; 
         </div>
       )}
       <P365FetchBox latest={list.find((u) => u.uploaded_by !== 'auto:page365')?.date ?? null} />
+      <P365ExcludeBox onChanged={() => { load(); onUploaded(); }} />
     </section>
+  );
+}
+
+/** One bill left out of the day's totals. The list is the exclusion table; the numbers on this page are p365_orders after that cut. */
+function P365ExcludeBox({ onChanged }: { onChanged: () => void }) {
+  const { toast, confirm } = useUi();
+  const [items, setItems] = useState<{ order_no: string; reason: string; created_by: string; created_at: string }[] | null>(null);
+  const [role, setRole] = useState<Role>('viewer');
+  const [no, setNo] = useState('');
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const canEdit = role === 'owner' || role === 'admin';
+  const load = () => api.p365Exclusions().then((r) => setItems(r.items)).catch(() => setItems([]));
+  useEffect(() => { load(); api.me().then((m) => setRole(m.role)).catch(() => {}); }, []);
+
+  async function add() {
+    const bill = no.replace(/^#/, '').trim();
+    if (!bill || reason.trim().length < 3) { toast('ใส่เลขบิลและเหตุผลสั้นๆ', 'bad'); return; }
+    if (!(await confirm({ title: `ไม่นับบิล #${bill}?`, body: 'บิลนี้หลุดจากยอดขาย กำไร เป้า และ ROAS ของวันนั้น บิลอื่นไม่ถูกแตะ และจะไม่กลับมาตอนอัปไฟล์หรือตอนระบบดึง Page365', confirmLabel: 'ไม่นับ', tone: 'danger' }))) return;
+    setBusy(true);
+    try {
+      const r = await api.p365Exclude(bill, reason.trim());
+      toast(r.removed ? `ไม่นับ #${r.order_no} แล้ว ยอดวันนั้นคำนวณใหม่` : `จำไว้ว่าไม่นับ #${r.order_no} — ยังไม่มีบิลนี้ในตาราง จะถูกข้ามเมื่อวันนั้นเข้ามา`, 'ok');
+      setNo(''); setReason('');
+      await load();
+      if (r.removed) onChanged();
+    } catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(false); }
+  }
+  async function remove(order_no: string) {
+    if (!(await confirm({ title: `เลิกไม่นับ #${order_no}?`, body: 'บิลที่ถูกลบไปแล้วไม่กลับมาเอง ต้องอัปไฟล์วันนั้นใหม่ หรือรอระบบดึงวันนั้นใหม่ บิลถึงจะถูกนับอีก', confirmLabel: 'เลิกไม่นับ' }))) return;
+    setBusy(true);
+    try {
+      await api.p365Include(order_no);
+      toast(`เลิกไม่นับ #${order_no} แล้ว`, 'ok');
+      await load();
+    } catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(false); }
+  }
+  return (
+    <div style={{ marginTop: 12 }}>
+      <b>ไม่นับบิล</b>
+      <p className="muted small" style={{ margin: '4px 0 8px' }}>
+        ยอดขาย กำไร เป้า และ ROAS ของวันที่อัปโหลดแล้วมาจากบิลในตาราง p365_orders · บิลที่ใส่ไว้ที่นี่ถูกตัดออกจากตารางนั้น และถูกข้ามทั้งตอนอัปไฟล์และตอนระบบดึง Page365 · ใส่ได้เฉพาะเลขบิลกับเหตุผล ห้ามใส่ชื่อลูกค้า เบอร์ หรือที่อยู่
+      </p>
+      {items === null ? null : items.length === 0 ? <p className="muted small">ยังไม่มีบิลที่ตั้งว่าไม่นับ</p> : (
+        <ul className="small" style={{ margin: '0 0 8px', paddingLeft: 18 }}>
+          {items.map((it) => (
+            <li key={it.order_no}>
+              #{it.order_no} · {it.reason} <span className="muted">· {it.created_by} · {when(it.created_at)}</span>
+              {canEdit && <> · <button className="link small danger" disabled={busy} onClick={() => remove(it.order_no)}>เลิกไม่นับ</button></>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {canEdit && (
+        <div className="row gap wrap" style={{ alignItems: 'center' }}>
+          <input style={{ width: 120 }} inputMode="numeric" placeholder="เลขบิล" aria-label="เลขบิลที่ไม่นับ" value={no} disabled={busy} onChange={(e) => setNo(e.target.value.replace(/[^\d#]/g, ''))} />
+          <input className="grow" placeholder="เหตุผล เช่น บิลซ้ำของ #36647" aria-label="เหตุผลที่ไม่นับ" value={reason} disabled={busy} onChange={(e) => setReason(e.target.value)} />
+          <button className="ghost small" disabled={busy} onClick={add}>ไม่นับบิลนี้</button>
+        </div>
+      )}
+      {!canEdit && items !== null && <p className="muted small">เฉพาะเจ้าของหรือผู้ดูแลตั้งบิลที่ไม่นับได้</p>}
+    </div>
   );
 }
 
@@ -672,7 +735,7 @@ function P365FetchBox({ latest }: { latest: string | null }) {
         <button className="ghost small" onClick={toggle}>{state.on ? 'ปิด' : 'เปิด'} (เจ้าของ)</button>
       </div>
       <div className="muted small" style={{ margin: '4px 0' }}>
-        เปิดแล้ว: ทุกเช้าตั้งแต่ 08:00 ระบบอ่านบิลของเมื่อวานจาก Page365 (อ่านอย่างเดียว ทีละ ~40 บิลทุก 10 นาที) แล้วบันทึกเหมือนอัปไฟล์ · ไม่นับบิลร่าง/ยกเลิก/หมดอายุ · ไม่อ่านชื่อลูกค้า (ใช้ hash ที่ระบบมีจากแชท) · ถ้าเคนอัปไฟล์ของวันนั้น ไฟล์ชนะเสมอ
+        เปิดแล้ว: ทุกเช้าตั้งแต่ 08:00 ระบบอ่านบิลของเมื่อวานจาก Page365 (อ่านอย่างเดียว ทีละ ~40 บิลทุก 10 นาที) แล้วบันทึกเหมือนอัปไฟล์ · ไม่นับบิลที่ยกเลิก/หมดอายุ และบิลที่ตั้งว่าไม่นับ · ไม่อ่านชื่อลูกค้า (ใช้ hash ที่ระบบมีจากแชท) · ถ้าเคนอัปไฟล์ของวันนั้น ไฟล์ชนะเสมอ
         {state.live && <> · ล่าสุด {thaiDay(state.live.date)}: {state.live.result?.why ?? (state.live.error ? `ผิดพลาด: ${state.live.error}` : `กำลังดึง (อ่านแล้ว ${state.live.read} บิล)`)}</>}
       </div>
       {dry && (

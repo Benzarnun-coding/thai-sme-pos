@@ -58,6 +58,7 @@ import { syncP365Costs } from './p365Costs.ts';
 import { AUTO_BY, compareDay, DRY_KEY, fetchAction, fetchOn, LIVE_KEY, loadJob, manualFileFor, newJob, p365Deps, saveJob, setFetchOn, step as fetchJobStep, uploadedBy, type FetchJob } from './p365Fetch.ts';
 import { applyCardCorrections, CARD_REASON, cardCorrectionOn, cardCorrections } from './billCards.ts';
 import { actualByCampaign, loadOrders, loadUploads, normaliseOrders, orderFees, recreditDates, saveOrders, type UploadedOrder } from './p365.ts';
+import { addExclusion, exclusionSet, listExclusions, parseOrderNo, partitionExcluded, readExclusion, refreshDayTotals, removeExclusion } from './p365Exclude.ts';
 import { loadRepeat, repeatLine } from './repeatBuyers.ts';
 import { catalogFor, checkNotes, loadNote, loadNotes, markFill, noteDays, withCatalog } from './orderNotes.ts';
 import { applyFill, call as p365Call, findDraft, planFill, sessionStatus, P365Error } from './p365fill.ts';
@@ -911,6 +912,23 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     if (!list.length) throw new BadRequest('ไม่พบออเดอร์ในไฟล์');
     if (list.length > 5000) throw new BadRequest('ไฟล์ใหญ่เกินไป (เกิน 5,000 ออเดอร์)');
     try { return json(await ingestOrders(env, ctx, list, user)); } catch (err: any) { if (err instanceof IngestError) throw new BadRequest(err.message); throw err; }
+  }
+  // One bill left out of sales, profit, the goal and ROAS (p365_orders). Owner or admin.
+  if (path === '/api/p365/exclusions' && method === 'GET') return json({ items: await listExclusions(env.DB) });
+  if (path === '/api/p365/exclusions' && method === 'POST') {
+    const parsed = readExclusion(await body());
+    if ('error' in parsed) throw new BadRequest(parsed.error);
+    const r = await addExclusion(env.DB, parsed.order_no, parsed.reason, user);
+    if (r.date) await recreditDates(env.DB, [r.date]).catch((err) => console.error('recredit after exclude', err));
+    await audit(env.DB, user, 'p365.exclude', parsed.order_no, { reason: parsed.reason, date: r.date, removed: r.removed });
+    return json({ ok: true, ...r });
+  }
+  if (path === '/api/p365/exclusions' && method === 'DELETE') {
+    const order_no = parseOrderNo(url.searchParams.get('order_no'));
+    if (!order_no) throw new BadRequest('เลขบิลต้องเป็นตัวเลข');
+    if (!(await removeExclusion(env.DB, order_no))) throw new BadRequest('ไม่พบบิลนี้ในรายการไม่นับ');
+    await audit(env.DB, user, 'p365.exclude.remove', order_no, {});
+    return json({ ok: true, order_no });
   }
   // Page365 orders fetched by the system (p365Fetch.ts): switch (owner), status, and a dry run step against the uploaded file.
   if (path === '/api/p365/fetch' && method === 'GET') {
@@ -2870,33 +2888,46 @@ class IngestError extends Error {}
 
 /**
  * Orders into the books, the same way for a file a person uploaded and for the system's own Page365 fetch:
- * normalise (names hashed, exchange slips skipped) → save → credit to campaigns → the day's actual_sales →
- * Page365 costs → the Discord digest. A person's file replaces a day the system fetched, whole.
+ * normalise (names hashed, exchange slips skipped) → drop bills on the exclusion list → save → credit to
+ * campaigns → the day's actual_sales → Page365 costs → the Discord digest. A person's file replaces a day
+ * the system fetched, whole. A bill set to "ไม่นับ" is deleted if a previous file had stored it.
  */
 async function ingestOrders(env: Env, ctx: ExecutionContext, list: UploadedOrder[], by: string) {
   const { orders, errors, skipped } = await normaliseOrders(list, env.META_WEBHOOK_VERIFY_TOKEN ?? '');
   if (!orders.length) throw new IngestError(errors[0] ?? 'อ่านออเดอร์ไม่ได้');
-  const dates = [...new Set(orders.map((o) => o.date))].sort();
+  const { keep, dropped } = partitionExcluded(orders, await exclusionSet(env.DB));
+  const excluded = dropped.map((o) => o.order_no);
+  if (dropped.length) {
+    await env.DB.prepare('DELETE FROM p365_orders WHERE order_no IN (SELECT value FROM json_each(?))').bind(JSON.stringify(excluded)).run();
+  }
+  // Every readable bill was one an admin has already excluded: take those rows out and stop.
+  if (!keep.length) {
+    const dates = [...new Set(dropped.map((o) => o.date))].sort();
+    for (const d of dates) await refreshDayTotals(env.DB, d, by);
+    await audit(env.DB, by, 'p365.upload', dates.join(','), { orders: 0, errors: errors.length, skipped, excluded });
+    return { dates, orders: 0, errors, skipped, credits: {}, costs: null, excluded };
+  }
+  const dates = [...new Set(keep.map((o) => o.date))].sort();
   if (by !== AUTO_BY) {
     await env.DB.prepare(`DELETE FROM p365_orders WHERE date IN (SELECT date FROM p365_uploads WHERE uploaded_by = ? AND date IN (SELECT value FROM json_each(?)))`)
       .bind(AUTO_BY, JSON.stringify(dates)).run();
   }
-  await saveOrders(env.DB, orders, by);
+  await saveOrders(env.DB, keep, by);
   const credits = await recreditDates(env.DB, dates);
   // The day's real totals, so the actual-vs-Meta comparison fills itself in.
   const now = new Date().toISOString();
   const note = by === AUTO_BY ? 'ดึงจาก Page365 เอง' : 'จากไฟล์ Page365';
   await env.DB.batch(dates.map((d) => {
-    const os = orders.filter((o) => o.date === d);
+    const os = keep.filter((o) => o.date === d);
     return env.DB.prepare(`INSERT INTO actual_sales (date, orders, pieces, revenue, note, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(date) DO UPDATE SET orders = excluded.orders, pieces = excluded.pieces, revenue = excluded.revenue, note = excluded.note, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
       .bind(d, os.length, os.reduce((n, o) => n + o.units, 0), os.reduce((n, o) => n + o.total, 0), note, by, now);
   }));
-  await audit(env.DB, by, 'p365.upload', dates.join(','), { orders: orders.length, errors: errors.length, skipped, credits });
+  await audit(env.DB, by, 'p365.upload', dates.join(','), { orders: keep.length, errors: errors.length, skipped, excluded, credits });
   // Our ทุน follows Page365 wherever it differs (p365Costs.ts, Benz 27 Oct).
   const costs = await syncP365Costs(env.DB, by, { apply: true }).catch((err) => { console.error('p365 costs', err); return null; });
   ctx.waitUntil(Promise.all(dates.map((d) => salesDigest(env, d).catch((err) => console.error('digest', err)))));
-  return { dates, orders: orders.length, errors, skipped, credits, costs: costs && { changed: costs.changes.length, missing: costs.missing.map((m) => m.key) } };
+  return { dates, orders: keep.length, errors, skipped, credits, costs: costs && { changed: costs.changes.length, missing: costs.missing.map((m) => m.key) }, excluded };
 }
 
 /** One step of a Page365 fetch job; when the bills are all read, the dry job gets its comparison with the uploaded file. */
@@ -2922,8 +2953,9 @@ async function fetchStep(env: Env, ctx: ExecutionContext, job: FetchJob): Promis
     job.result = { saved: false, why: `ออเดอร์น้อยผิดปกติ: ดึงได้ ${day.length} แต่แอดมินสรุปออเดอร์ในแชท ${notes} — ไม่บันทึก`, orders: day.length };
     await audit(env.DB, AUTO_BY, 'p365.fetch.refused', job.date, { fetched: day.length, notes, tries: job.tries ?? 1 }).catch(() => null);
   } else {
-    await ingestOrders(env, ctx, job.orders, AUTO_BY);
-    job.result = { saved: true, why: 'บันทึกแล้ว', orders: day.length };
+    const saved = await ingestOrders(env, ctx, job.orders, AUTO_BY);
+    const skippedBills = saved.excluded.length ? ` · ไม่นับ #${saved.excluded.join(' #')}` : '';
+    job.result = { saved: true, why: `บันทึกแล้ว${skippedBills}`, orders: saved.orders };
   }
   job.phase = 'done';
   job.finished_at = new Date().toISOString();
