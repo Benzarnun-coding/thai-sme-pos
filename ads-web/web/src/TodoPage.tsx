@@ -1,12 +1,13 @@
 // /catalog/todo — "งานค้าง": what is still missing for the order sheets, costs and sales to be right, most-sold first
 // (from the units sold in the last 7/14/30 days, so the list is what matters now, not all 17k SKUs):
 //   SKUs not in the catalog (match them to ours) · sold without a cost (type it) · BB products without a supplier ·
-//   sold without a picture · SKUs added on the web that are not in the sheet yet.
+//   sold without a picture (upload it right in the row; the site's image AI can only draw products that have one) · SKUs added on the web that are not in the sheet yet.
 
 import { useEffect, useMemo, useState } from 'react';
 import { api, type SalesData } from './api.ts';
 import { SHOP_STATUSES, skuKey, spuOf, webToRow, type CatalogRow } from './catalog.ts';
 import { num } from './fmt.ts';
+import { productPictures } from './imageResize.ts';
 import { labelFor, makeLookup, needsSupplier, priceOf, SUPPLIER_TABS } from './purchase.ts';
 import { saleRows } from './sales.ts';
 import { HomeLogo, SiteNav } from './SiteNav.tsx';
@@ -85,6 +86,18 @@ export function TodoApp() {
 
   const total = unknown.length + noCost.length + noSupplier.length + noImage.length + webPending.length;
   const soldPieces = sales.reduce((n, s) => n + s.qty, 0);
+
+  const [uploading, setUploading] = useState('');
+  async function addImage(p: SoldProduct, file: File | undefined) {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) { toast('ไฟล์นี้ไม่ใช่รูป', 'bad'); return; }
+    setUploading(p.key);
+    try {
+      const { image } = await api.uploadCatalogImage(p.tab, p.spu, await productPictures(file));
+      setMeta((m) => (m ? { ...m, images: [...m.images.filter((x) => x.key !== image.key), image] } : m));
+      toast(`ใส่รูป ${p.label} แล้ว`, 'ok');
+    } catch (e: any) { toast(e.message, 'bad'); } finally { setUploading(''); }
+  }
 
   async function setCost(p: SoldProduct, raw: string) {
     const price = Number(raw);
@@ -177,7 +190,7 @@ export function TodoApp() {
         <datalist id="todo-suppliers">{supplierNames.map((n) => <option key={n} value={n} />)}</datalist>
       </TodoCard>
 
-      <TodoCard title="ขายแล้วแต่ไม่มีรูป" count={noImage.length} hint="รูปช่วยตอนทำใบสั่งแบบรูปภาพ (โกดังจีน) และตอนค้นหา · กดเปิดในแคตตาล็อกแล้วกด + เพิ่มรูป">
+      <TodoCard title="ขายแล้วแต่ไม่มีรูป" count={noImage.length} hint="เรียงจากขายมากสุด · ระบบทำภาพโฆษณาเองได้เฉพาะสินค้าที่มีรูปจริง (สินค้าไม่มีรูปถูกข้าม) และรูปช่วยตอนทำใบสั่งแบบรูปภาพ · กด ＋ ใส่รูป ในแถวได้เลย">
         <table className="data-table">
           <thead><tr><th>สินค้า</th><th>โกดัง</th><th className="num">ขายไป</th><th /></tr></thead>
           <tbody>
@@ -186,7 +199,15 @@ export function TodoApp() {
                 <td><b>{p.label}</b><div className="muted small">{p.spu}</div></td>
                 <td>{p.tab}</td>
                 <td className="num">{num(p.qty)}</td>
-                <td><a className="small" href={`/catalog?q=${encodeURIComponent(p.spu)}`} target="_blank" rel="noreferrer">เปิดในแคตตาล็อก <Icon name="chevron" size={12} /></a></td>
+                <td>
+                  {canEdit && (
+                    <label className={`button small ${uploading ? 'disabled' : ''}`} style={{ marginRight: 8 }}>
+                      {uploading === p.key ? 'กำลังอัปโหลด…' : '＋ ใส่รูป'}
+                      <input type="file" accept="image/*" hidden disabled={!!uploading} onChange={(e) => { addImage(p, e.target.files?.[0]); e.target.value = ''; }} />
+                    </label>
+                  )}
+                  <a className="small" href={`/catalog?q=${encodeURIComponent(p.spu)}`} target="_blank" rel="noreferrer">เปิดในแคตตาล็อก <Icon name="chevron" size={12} /></a>
+                </td>
               </tr>
             ))}
           </tbody>

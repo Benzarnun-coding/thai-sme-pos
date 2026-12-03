@@ -231,7 +231,8 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
 
 From units sold in the last 7/14/30 days, most sold first: unknown SKUs (match / add), products without a cost (type
 it), BB products the order sheets would put in "ยังไม่ระบุร้าน" (same `groupOf` rule; set supplier), products without
-a picture, web SKUs not yet in the sheet. Linked from the order page's "ต้องตรวจสอบ" box.
+a picture ("＋ ใส่รูป" uploads it in the row, same as the catalog; Benz 2026-12-03 — the site's image AI skips products
+without one), web SKUs not yet in the sheet. Linked from the order page's "ต้องตรวจสอบ" box.
 
 ## Morning report in #report
 
