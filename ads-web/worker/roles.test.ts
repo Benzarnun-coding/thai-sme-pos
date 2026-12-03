@@ -24,4 +24,9 @@ test('roles: owners from the var, then the users table, then the old cost-editor
   }
   assert.equal(canWrite('costs', 'GET', '/api/overview'), true);
   assert.equal(canWrite('admin', 'POST', '/api/bulk/budget'), true);
+  assert.equal(canWrite('admin', 'POST', '/api/p365/exclusions'), true);
+  assert.equal(canWrite('owner', 'DELETE', '/api/p365/exclusions'), true);
+  assert.equal(canWrite('costs', 'POST', '/api/p365/exclusions'), false);
+  assert.equal(canWrite('viewer', 'POST', '/api/p365/exclusions'), false);
+  assert.equal(canWrite('viewer', 'GET', '/api/p365/exclusions'), true);
 });
