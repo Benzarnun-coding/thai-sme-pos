@@ -31,7 +31,7 @@ export const WINNER_ABSORBS = 1000;
 export const ASSUMED_HIT_RATE = 1 / 3, MIN_FINISHED = 5;
 /** New images the site makes every day even when the goal is on pace, so the tests never run dry while today's
  * winners wear out (2 Dec the goal was met, the brief asked for 0 and 6/100 ran). Benz 2026-12-03: first 4, then
- * "ทำวันละ 5-10 โพสต์ทุกวัน … อันไหนไม่เวิร์คมันก็ปิด ads เอง" → at least 5; the ceiling of 10 is the daily image cap
+ * "ทำวันละ 5-10 โพสต์ทุกวัน … อันไหนไม่เวิร์คมันก็ปิด ads เอง" → at least 5; the ceiling is the daily image cap
  * (settings `studio_image_ai.max_per_day`). */
 export const MIN_IMAGES_PER_DAY = 5;
 
