@@ -10,7 +10,7 @@
 export const BOUNDS = {
   scale_mer: [3.4, 4.4] as const,
   test_budget: [50, 150] as const,
-  images_per_day: [6, 12] as const,
+  images_per_day: [5, 10] as const, // Benz 2026-12-03 "ทำวันละ 5-10 โพสต์ทุกวัน"
   families: 3,
 };
 
