@@ -422,6 +422,8 @@ export const api = {
   stock: () => call<StockData>('GET', '/api/stock'),
   stockMoves: (loc: StockLoc, kind: 'in' | 'adjust' | 'open', date: string, note: string, items: { sku: string; qty: number }[]) =>
     call<{ saved: number }>('POST', '/api/stock/moves', { loc, kind, date, note, items }),
+  addStockCode: (loc: StockLoc, code: string) => call<{ sizes: string[] }>('POST', '/api/stock/items', { loc, code }),
+  removeStockCode: (loc: StockLoc, code: string) => call<{ removed: number }>('DELETE', `/api/stock/items?loc=${loc}&code=${encodeURIComponent(code)}`),
   deleteStockMove: (id: number) => call<{ ok: true }>('DELETE', `/api/stock/moves?id=${id}`),
   stockReturns: () => call<{ returns: StockReturnRow[] }>('GET', '/api/stock/returns'),
   addStockReturns: (loc: StockLoc, parcels: { hash: string; tail: string; items: { sku: string; qty: number }[] }[]) =>

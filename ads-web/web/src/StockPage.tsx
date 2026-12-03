@@ -24,6 +24,7 @@ const todayBkk = () => new Date(Date.now() + 7 * 3600_000).toISOString().slice(0
 const minusDays = (iso: string, d: number) => new Date(Date.parse(iso) - d * 86400_000).toISOString().slice(0, 10);
 const TARGET_KEY = 'stock.targetDays';
 const HISTORY_DAYS = 28;
+const PAGE_SIZE = 30;
 
 /** Forecast per model and days of cover per SKU, for one place (see forecast.ts for the method). */
 interface Plan {
@@ -92,6 +93,7 @@ export function StockApp() {
     return 'pia';
   });
   const [mode, setMode] = useState<Mode>(null);
+  const [page, setPage] = useState(0);
   const load = () => api.stock().then(setData).catch((e) => toast(e.message, 'bad'));
   const [sales, setSales] = useState<SalesData | null>(null);
   useEffect(() => { api.sales(minusDays(todayBkk(), HISTORY_DAYS), minusDays(todayBkk(), 1)).then(setSales).catch(() => {}); }, []);
@@ -114,6 +116,18 @@ export function StockApp() {
   const total = [...balance.values()].reduce((a, b) => a + b, 0);
   // A size with no entry at all is not kept at this place (e.g. 701/1 at พี่เปีย): shown as — rather than as sold out.
   const lowCount = items.filter((i) => balance.has(i.sku) && (balance.get(i.sku) ?? 0) <= LOW).length;
+  const pages = Math.max(1, Math.ceil(models.length / PAGE_SIZE));
+  const pageNo = Math.min(page, pages - 1);
+  const shownModels = models.slice(pageNo * PAGE_SIZE, (pageNo + 1) * PAGE_SIZE);
+  async function addCode() {
+    const code = window.prompt(`รหัสสินค้าที่จะเพิ่มใน ${LOC_LABEL[loc]} (เช่น 502/1) · ไซส์ดึงจากแคตตาล็อกแท็บ PK`);
+    if (!code?.trim()) return;
+    try { const r = await api.addStockCode(loc, code.trim()); toast(`เพิ่ม ${code.trim()} ไซส์ ${r.sizes.join(', ')} · ยอดเริ่มต้นใช้ "ปรับยอด"`, 'ok'); load(); } catch (e: any) { toast(e.message, 'bad'); }
+  }
+  async function removeCode(code: string) {
+    if (!(await confirm({ title: `เอา ${code} ออกจากสต็อก ${LOC_LABEL[loc]}?`, body: 'ประวัติเข้า-ออกยังอยู่ ถ้าเพิ่มรหัสนี้กลับมายอดจะกลับมาด้วย · ใบสั่งของจะไม่ตัดสต็อกรหัสนี้อีก', confirmLabel: 'เอาออก', tone: 'danger' }))) return;
+    try { await api.removeStockCode(loc, code); toast(`เอา ${code} ออกแล้ว`, 'ok'); load(); } catch (e: any) { toast(e.message, 'bad'); }
+  }
   const plan = useMemo(() => (data && sales ? makePlan(items, sales, loc, balance, links) : null), [data, sales, items, loc, balance, links]);
 
   return (
@@ -131,7 +145,7 @@ export function StockApp() {
 
       <section className="card units-range">
         <div className="segmented" role="tablist" aria-label="สต็อกที่ไหน">
-          {LOCS.map((l) => <button key={l} className={loc === l ? 'on' : ''} onClick={() => { setLoc(l); setMode(null); }}>{LOC_LABEL[l]}</button>)}
+          {LOCS.map((l) => <button key={l} className={loc === l ? 'on' : ''} onClick={() => { setLoc(l); setMode(null); setPage(0); }}>{LOC_LABEL[l]}</button>)}
         </div>
         {data && shop && <span className="small muted">ไม่ต้องตั้งยอดเริ่ม · ใส่ของด้วย "รับของเข้า" / "ปรับยอด" · ตัดตามใบสั่งของ (แถวของ {shopTab(loc)} ที่มีสต็อกแล้ว) ตั้งแต่วันที่ใส่ของ</span>}
         {data && !shop && <span className="small muted">{started ? `ยอดเริ่ม ${thaiShortDate(data.start[loc]!)} · ${loc === 'gosell' ? 'ตัดเมื่อกดจากหน้า GoSell' : `ตัดจากใบ "${loc === 'pia' ? 'พี่เปีย' : 'PK'}" ตั้งแต่ ${thaiShortDate(nextDay(data.start[loc]!))}`}` : 'ยังไม่ได้ตั้งยอดเริ่ม'}</span>}
@@ -149,19 +163,20 @@ export function StockApp() {
               <div className="row-actions">
                 {started && <button className="small primary" onClick={() => setMode('in')}>+ รับของเข้า</button>}
                 {started && <button className="small" onClick={() => setMode('adjust')}>ปรับยอด (นับจริง)</button>}
+                <button className="small" onClick={addCode}>+ เพิ่มรหัสสินค้า</button>
                 {!started && canOpen && <button className="small primary" onClick={() => setMode('open')}>ตั้งยอดเริ่ม</button>}
               </div>
             )}
           </div>
           <div className="table-wrap">
             {mode ? (
-              <StockForm mode={mode} loc={loc} models={models} sizes={sizes} skuOf={skuOf} balance={balance}
+              <StockForm mode={mode} loc={loc} models={shownModels} sizes={sizes} skuOf={skuOf} balance={balance}
                 onCancel={() => setMode(null)} onSaved={() => { setMode(null); load(); }} />
             ) : (
               <table className="stock-grid">
-                <thead><tr><th>รุ่น</th>{sizes.map((s) => <th key={s}>#{s}</th>)}<th>รวม</th></tr></thead>
+                <thead><tr><th>รุ่น</th>{sizes.map((s) => <th key={s}>#{s}</th>)}<th>รวม</th>{canEdit && <th />}</tr></thead>
                 <tbody>
-                  {models.map((m) => {
+                  {shownModels.map((m) => {
                     const row = sizes.map((s) => { const sku = skuOf(m, s); return sku && balance.has(sku) ? balance.get(sku)! : null; });
                     return (
                       <tr key={m}>
@@ -176,14 +191,22 @@ export function StockApp() {
                           );
                         })}
                         <td><b>{num(row.reduce<number>((a, b) => a + (b ?? 0), 0))}</b></td>
+                        {canEdit && <td><button className="link small danger" title={`เอา ${m} ออกจากสต็อก`} aria-label={`เอา ${m} ออกจากสต็อก`} onClick={() => removeCode(m)}>🗑</button></td>}
                       </tr>
                     );
                   })}
                 </tbody>
-                <tfoot><tr><td>รวม</td>{sizes.map((s) => <td key={s}>{num(models.reduce((t, m) => t + (balance.get(skuOf(m, s) ?? '') ?? 0), 0))}</td>)}<td>{num(total)}</td></tr></tfoot>
+                <tfoot><tr><td>รวม</td>{sizes.map((s) => <td key={s}>{num(models.reduce((t, m) => t + (balance.get(skuOf(m, s) ?? '') ?? 0), 0))}</td>)}<td>{num(total)}</td>{canEdit && <td />}</tr></tfoot>
               </table>
             )}
           </div>
+          {!mode && pages > 1 && (
+            <div className="row-actions" style={{ padding: 10, justifyContent: 'center' }}>
+              <button className="small" disabled={pageNo === 0} onClick={() => setPage(pageNo - 1)}>‹ ก่อนหน้า</button>
+              <span className="small muted">หน้า {pageNo + 1}/{pages} · {models.length} รหัส (หน้าละ {PAGE_SIZE}) · ยอดรวมท้ายตารางเป็นของทุกหน้า</span>
+              <button className="small" disabled={pageNo >= pages - 1} onClick={() => setPage(pageNo + 1)}>ถัดไป ›</button>
+            </div>
+          )}
         </section>
       )}
 

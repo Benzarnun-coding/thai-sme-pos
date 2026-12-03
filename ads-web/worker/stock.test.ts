@@ -98,3 +98,9 @@ test('shop places are one catalog tab each and accept typed stock', async () => 
   const m = validateMoves({ loc: 'bb', kind: 'in', items: [{ sku: '39-BB-MD-34', qty: 6 }] });
   assert.deepEqual([m.loc, m.items], ['bb', [{ sku: '39-BB-MD-34', qty: 6 }]]);
 });
+
+import { pickStockSkus } from './stock.ts';
+test('adding a product code keeps one SKU per size (first colour in sheet order)', () => {
+  const r = pickStockSkus([{ sku: 'A-32', size: '32' }, { sku: 'A-30', size: '30' }, { sku: 'B-30', size: '30' }, { sku: 'X', size: '' }]);
+  assert.deepEqual(r.map((x) => x.sku), ['A-32', 'A-30']);
+});

@@ -274,3 +274,44 @@ export async function piaHas(db: D1Database, sku: string, qty: number): Promise<
   ).bind(sku).first<{ qty: number }>();
   return (Number(r?.qty) || 0) >= Math.max(1, qty);
 }
+
+/** Picks one SKU per size for a product code from the PK tab (first colour in sheet order). */
+export function pickStockSkus(rows: { sku: string; size: string }[]): { sku: string; size: string }[] {
+  const bySize = new Map<string, { sku: string; size: string }>();
+  for (const r of rows) if (r.size && !bySize.has(r.size)) bySize.set(r.size, r);
+  return [...bySize.values()];
+}
+
+/** Idea #45: puts a product code on a place's list (all its sizes, SKUs of the catalog's PK tab). Returns the sizes. */
+export async function addStockCode(db: D1Database, loc: unknown, rawCode: unknown): Promise<string[]> {
+  if (loc !== 'pia' && loc !== 'gosell' && loc !== 'pk') throw new BadRequest('เพิ่มรหัสได้เฉพาะ พี่เปีย / GoSell / PK');
+  const code = cleanText(rawCode, 40);
+  if (!code) throw new BadRequest('ใส่รหัสสินค้า');
+  const have = await db.prepare('SELECT 1 FROM stock_items i JOIN stock_locs m ON m.sku = i.sku WHERE m.loc = ?2 AND lower(i.code) = lower(?1) LIMIT 1').bind(code, loc).first();
+  if (have) throw new BadRequest(`รหัส ${code} อยู่ในสต็อกนี้แล้ว`);
+  const found = await db.prepare("SELECT sku, size, code FROM catalog WHERE tab = 'PK' AND lower(code) = lower(?1) ORDER BY pos").bind(code).all<{ sku: string; size: string; code: string }>();
+  const picked = pickStockSkus(found.results);
+  if (!picked.length) throw new BadRequest(`ไม่พบรหัส ${code} ในแคตตาล็อก (แท็บ PK) · ตรวจตัวสะกด หรือซิงก์แคตตาล็อกก่อน`);
+  const realCode = found.results[0].code;
+  // a code that is already a stock item (kept at another place) keeps its SKUs; only the place link is added
+  const known = await db.prepare('SELECT sku, size FROM stock_items WHERE lower(code) = lower(?1)').bind(realCode).all<{ sku: string; size: string }>();
+  const skus = known.results.length ? known.results : picked;
+  const max = (await db.prepare('SELECT COALESCE(MAX(sort), 0) AS m FROM stock_items').first<{ m: number }>())?.m ?? 0;
+  const rows = skus.map((p, i) => ({ sku: p.sku, code: realCode, size: p.size, sort: max + 1 + i }));
+  await db.batch([
+    db.prepare(`INSERT OR IGNORE INTO stock_items (sku, code, size, sort) SELECT value ->> '$.sku', value ->> '$.code', value ->> '$.size', value ->> '$.sort' FROM json_each(?1)`).bind(JSON.stringify(rows)),
+    db.prepare(`INSERT OR IGNORE INTO stock_locs (loc, sku) SELECT ?2, value ->> '$.sku' FROM json_each(?1)`).bind(JSON.stringify(rows), loc),
+  ]);
+  return skus.map((p) => p.size);
+}
+
+/** Idea #45: takes a product code off a place's list. Past moves stay; adding the code again brings the balance back. */
+export async function removeStockCode(db: D1Database, loc: unknown, rawCode: unknown): Promise<number> {
+  if (loc !== 'pia' && loc !== 'gosell' && loc !== 'pk') throw new BadRequest('ลบรหัสได้เฉพาะ พี่เปีย / GoSell / PK');
+  const code = cleanText(rawCode, 40);
+  const [r] = await db.batch([
+    db.prepare('DELETE FROM stock_locs WHERE loc = ?2 AND sku IN (SELECT sku FROM stock_items WHERE code = ?1)').bind(code, loc),
+    db.prepare('DELETE FROM stock_items WHERE code = ?1 AND sku NOT IN (SELECT sku FROM stock_locs)').bind(code),
+  ]);
+  return r.meta.changes ?? 0;
+}

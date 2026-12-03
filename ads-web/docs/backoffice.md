@@ -166,6 +166,8 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
 
 ## Stock `/catalog/stock` (Benz 2026-10-15; replaces the "Stock BB" sheet)
 
+- Idea #45 (Moss, พี่เปีย / GoSell / PK grids): 🗑 at the end of a row takes the code off that place's list (`stock_locs`; moves stay, adding it again restores the balance); "+ เพิ่มรหัสสินค้า" adds a code with its sizes from the catalog's PK tab (`POST/DELETE /api/stock/items`); 30 codes per page; size header + code column pinned while scrolling.
+
 - Products: `stock_items`; which place keeps which: `stock_locs` (migration 0050). พี่เปีย and GoSell = 501/1, 501/2,
   501/3, 701/1, 701/2 × sizes 28–36; PK = every size of our 39 codes in the PK tab (200 … 009/2, Ni8/Ni9, D01/D02).
   Idea #33 (0074): D01, D02, 009/1, 009/2 added at พี่เปีย, 20 per size.

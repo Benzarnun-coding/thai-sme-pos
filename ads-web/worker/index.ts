@@ -35,7 +35,7 @@ import { parseRange, salesData } from './sales.ts';
 import { listImportMaps, profitData, saveImportMap, saveMpOrders, validateMpOrders } from './mpOrders.ts';
 import { opsFacts, opsText } from './opsDigest.ts';
 import { addReturns, decideReturn, listReturns, parseFacebookReturn, scanFacebookReturn, scanReturn, validateReturns } from './stockReturns.ts';
-import { deleteMove, gosellCut, saveMoves, stockData, syncRoundStock, validateMoves } from './stock.ts';
+import { deleteMove, gosellCut, saveMoves, stockData, syncRoundStock, validateMoves, addStockCode, removeStockCode } from './stock.ts';
 import { deletePurchase, findOrders, ledger, listPurchases, orderTerms, purchaseExtra, purchaseLines, savePayments, savePurchase, setMissing, validateMissing, validatePayments, validatePurchase } from './purchase.ts';
 import { applySync, catalogMeta, catalogRows, catalogSheetId, createWebSkus, deleteImage, deleteWebSku, discoverTabs, imageKey, imageResponse, parseSheetId, proxyImage, saveCatalogSheetId, saveAlias, saveImageLink, saveLabels, savePrices, saveSizeSuppliers, saveSuppliers, saveUploadedImage, sheetCsv, updateWebSku, validateSizeSuppliers, validateSync } from './catalog.ts';
 import { DISCORD_PERSONA, pushDiscord } from '../../ads-engine/src/notify.ts';
@@ -1920,6 +1920,19 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     if (!(await decideReturn(env.DB, id, b?.approve === true, user))) return json({ error: 'รายการนี้ตัดสินไปแล้วหรือไม่มี' }, 404);
     await audit(env.DB, user, b?.approve === true ? 'stock.return.approve' : 'stock.return.reject', String(id), {});
     return json({ ok: true });
+  }
+  if (method === 'POST' && path === '/api/stock/items') {
+    const input = await body();
+    const sizes = await addStockCode(env.DB, input?.loc, input?.code);
+    await audit(env.DB, user, 'stock.item.add', String(input?.loc), { code: input?.code, sizes });
+    return json({ sizes });
+  }
+  if (method === 'DELETE' && path === '/api/stock/items') {
+    const loc = url.searchParams.get('loc'), code = url.searchParams.get('code') ?? '';
+    const n = await removeStockCode(env.DB, loc, code);
+    if (!n) return json({ error: 'ไม่พบรหัสนี้ในสต็อก' }, 404);
+    await audit(env.DB, user, 'stock.item.remove', String(loc), { code, skus: n });
+    return json({ removed: n });
   }
   if (method === 'POST' && path === '/api/stock/gosell') {
     const input = await body();

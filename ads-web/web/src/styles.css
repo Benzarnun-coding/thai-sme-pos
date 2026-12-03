@@ -1123,3 +1123,9 @@ tr:hover .po-label-btn { opacity: 1; }
 .sub-table th, .sub-table td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); }
 .sub-table th { font-size: 12px; color: var(--muted); font-weight: 500; }
 @media (max-width: 560px) { .sub-form input, .sub-form .sub-note input { width: 100%; } .sub-form label { flex: 1 1 100%; } .sub-arrow { display: none; } }
+
+/* Stock grid: the size header and the code column stay in view while the box scrolls (idea #45) */
+.stock .table-wrap { max-height: 75vh; overflow: auto; }
+.stock-grid thead th { position: sticky; top: 0; z-index: 2; background: var(--surface); box-shadow: 0 1px 0 var(--border); }
+.stock-grid th:first-child, .stock-grid td:first-child { position: sticky; left: 0; background: var(--surface); }
+.stock-grid thead th:first-child { z-index: 3; }
