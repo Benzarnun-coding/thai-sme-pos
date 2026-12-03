@@ -28,8 +28,23 @@ test('brief: real hit rate after 5 finished; no gap or no profit per baht asks f
   const b = brief({ ...base, finished: 6, graduated: 3 });
   assert.equal(b.hit_rate, 0.5); assert.equal(b.images_now, 0); // slots full
   assert.equal(brief({ ...base, avg_net: 8000, finished: 0, graduated: 0 }).tests_needed, 0);
+  assert.equal(brief({ ...base, avg_net: 8000, finished: 0, graduated: 0 }).images_now, 0); // slots full: no floor either
   assert.equal(brief({ ...base, mer: 2.5, finished: 0, graduated: 0 }).extra_ads_per_day, null);
   assert.equal(brief({ ...base, needed_per_day: null, avg_net: null, finished: 0, graduated: 0 }).gap_per_day, 0);
+});
+
+test('brief: goal on pace still makes 4 new images a day (Benz 2026-12-03), counting what was made today', () => {
+  const met = { needed_per_day: 16096, avg_net: 16609, mer: 4.2, gross_margin: 0.35, running: 6, max_active: 100, waiting_images: 0, proposed: 0, finished: 8, graduated: 2 };
+  assert.equal(brief(met).tests_needed, 0);
+  assert.equal(brief(met).images_now, 4);
+  assert.ok(brief(met).lines.at(-1)!.includes('ขั้นต่ำวันละ 4'));
+  assert.equal(brief({ ...met, made_today: 3 }).images_now, 1);
+  assert.equal(brief({ ...met, made_today: 4 }).images_now, 0);
+  assert.ok(brief({ ...met, made_today: 4 }).lines.at(-1)!.includes('ทำครบขั้นต่ำ'));
+  assert.equal(brief({ ...met, running: 98 }).images_now, 2); // only 2 free slots
+  // A goal gap that asks for more than the floor still wins
+  const gap = brief({ needed_per_day: 7206, avg_net: 5409, mer: 4.65, gross_margin: 0.342, running: 6, max_active: 30, waiting_images: 0, proposed: 0, finished: 0, graduated: 0, made_today: 4 });
+  assert.equal(gap.images_now, 12);
 });
 
 test('chatVoice: keeps the two sections, drops citations and duplicates', () => {

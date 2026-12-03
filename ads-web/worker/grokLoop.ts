@@ -29,10 +29,15 @@ export function reviewAd(a: AdNumbers, breakeven: number | null): Verdict {
 export const WINNER_ABSORBS = 1000;
 /** Share of tests that graduate, assumed until MIN_FINISHED tests have ended. */
 export const ASSUMED_HIT_RATE = 1 / 3, MIN_FINISHED = 5;
+/** New images the site makes every day even when the goal is on pace (Benz 2026-12-03: "ขั้นต่ำวันละ 4"), so the
+ * tests never run dry while today's winners wear out. 2 Dec the goal was met, the brief asked for 0 and 6/100 ran. */
+export const MIN_IMAGES_PER_DAY = 4;
 
 export interface BriefInput {
   needed_per_day: number | null; avg_net: number | null; mer: number | null; gross_margin: number | null;
   running: number; max_active: number; waiting_images: number; proposed: number; finished: number; graduated: number;
+  /** AI images the site already made today (Bangkok); counts toward MIN_IMAGES_PER_DAY. */
+  made_today?: number;
 }
 export interface Brief {
   gap_per_day: number; extra_ads_per_day: number | null; winners_needed: number; tests_needed: number;
@@ -49,7 +54,9 @@ export function brief(i: BriefInput): Brief {
   const rate = assumed ? ASSUMED_HIT_RATE : Math.max(0.1, i.graduated / i.finished);
   const tests = Math.ceil(winners / rate);
   const free = Math.max(0, i.max_active - i.running);
-  const images = Math.max(0, Math.min(tests, free) - i.waiting_images - i.proposed);
+  const forGoal = Math.max(0, Math.min(tests, free) - i.waiting_images - i.proposed);
+  const floor = Math.min(Math.max(0, free - i.waiting_images - i.proposed), Math.max(0, MIN_IMAGES_PER_DAY - (i.made_today ?? 0)));
+  const images = Math.max(forGoal, floor);
   const n = (x: number) => x.toLocaleString('th-TH');
   const lines: string[] = [];
   if (i.needed_per_day === null || i.avg_net === null) lines.push('ยังคำนวณเป้าไม่ได้ (ยังไม่มีไฟล์ Page365 ของเดือนนี้)');
@@ -60,7 +67,12 @@ export function brief(i: BriefInput): Brief {
     else lines.push(`ที่ประสิทธิภาพจริงตอนนี้ (MER ${i.mer!.toFixed(2)} × กำไรขั้นต้น ${Math.round(i.gross_margin! * 100)}%) ต้องใช้ค่าแอดเพิ่ม ~${n(extra)}/วัน = โพสต์ที่ผ่าน ~${winners} ตัว (ตัวละ ~${n(WINNER_ABSORBS)}/วัน) = ต้องทดสอบ ~${tests} โพสต์ (${assumed ? `สมมติผ่าน 1 ใน 3 จนกว่าจะมีผลครบ ${MIN_FINISHED} ตัว` : `ผ่านจริง ${i.graduated}/${i.finished}`})`);
   }
   lines.push(`แอดทดสอบในกลุ่มทดลอง ${i.running}/${i.max_active} · ว่าง ${free} ช่อง · ภาพใหม่รอจับคู่ ${i.waiting_images} · รอแม็กซ์กด ${i.proposed}`);
-  lines.push(images > 0 ? `👉 วันนี้ทำภาพใหม่ ${images} ภาพ (1 ภาพใหม่ = 1 โพสต์ทดสอบ)` : free === 0 ? '👉 ช่องเต็ม — รอผล ไม่ต้องทำภาพเพิ่มวันนี้' : '👉 มีภาพ/ข้อเสนอรออยู่พอกับช่องที่ว่างแล้ว — ตามให้แม็กซ์กดใน Discord');
+  const made = i.made_today ?? 0;
+  lines.push(images > 0
+    ? `👉 วันนี้ทำภาพใหม่ ${images} ภาพ (1 ภาพใหม่ = 1 โพสต์ทดสอบ)${images > forGoal ? ` · ขั้นต่ำวันละ ${MIN_IMAGES_PER_DAY} ทำแล้ว ${made}` : ''}`
+    : free === 0 ? '👉 ช่องเต็ม — รอผล ไม่ต้องทำภาพเพิ่มวันนี้'
+    : i.waiting_images + i.proposed > 0 ? `👉 วันนี้ทำครบขั้นต่ำ ${MIN_IMAGES_PER_DAY} ภาพแล้ว · มีภาพ/ข้อเสนอรออยู่ ${i.waiting_images + i.proposed} — ตามให้แม็กซ์กดใน Discord`
+    : `👉 วันนี้ทำครบขั้นต่ำ ${MIN_IMAGES_PER_DAY} ภาพแล้ว (ทำแล้ว ${made})`);
   return { gap_per_day: gap, extra_ads_per_day: extra, winners_needed: winners, tests_needed: tests, hit_rate: rate, hit_rate_assumed: assumed, free_slots: free, images_now: images, lines };
 }
 

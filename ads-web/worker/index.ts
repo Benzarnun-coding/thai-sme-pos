@@ -410,6 +410,7 @@ async function loadBrief(env: Env) {
     needed_per_day: goal?.needed_per_day ?? null, avg_net: goal?.avg_net ?? null, mer: goal?.mer_7d ?? goal?.mer ?? null, gross_margin: goal?.gross_margin ?? null,
     running: await grokAds.testSlotsUsed(env.DB), max_active: cfg.max_active, waiting_images: fresh.length, proposed: counts?.proposed ?? 0,
     finished: (counts?.done ?? 0) + (counts?.graduated ?? 0), graduated: counts?.graduated ?? 0,
+    made_today: await imageAi.usedToday(env.DB).catch(() => 0),
   });
   const lc = (x: string) => x.toLowerCase();
   // Products in order of what the shop spends on them now; fewest tests in hand first, so no product gets all the posts.
