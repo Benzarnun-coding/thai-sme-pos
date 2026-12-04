@@ -57,7 +57,7 @@ import { hourCheck, hourCheckText } from './hourCheck.ts';
 import { syncP365Costs } from './p365Costs.ts';
 import { AUTO_BY, compareDay, DRY_KEY, fetchAction, fetchOn, LIVE_KEY, loadJob, manualFileFor, newJob, p365Deps, saveJob, setFetchOn, step as fetchJobStep, uploadedBy, type FetchJob } from './p365Fetch.ts';
 import { applyCardCorrections, CARD_REASON, cardCorrectionOn, cardCorrections } from './billCards.ts';
-import { actualByCampaign, loadOrders, loadUploads, normaliseOrders, orderFees, recreditDates, saveOrders, type UploadedOrder } from './p365.ts';
+import { actualByCampaign, duplicateBills, loadExcluded, loadOrders, loadUploads, normaliseOrders, orderFees, recreditDates, saveExcluded, saveOrders, type UploadedOrder } from './p365.ts';
 import { loadRepeat, repeatLine } from './repeatBuyers.ts';
 import { catalogFor, checkNotes, loadNote, loadNotes, markFill, noteDays, withCatalog } from './orderNotes.ts';
 import { applyFill, call as p365Call, findDraft, planFill, sessionStatus, P365Error } from './p365fill.ts';
@@ -948,6 +948,30 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
       for (const o of os) c[o.match]++;
       return { date, ...u, credits: c, revenue: os.reduce((n, o) => n + o.total, 0), units: os.reduce((n, o) => n + o.units, 0) };
     }).sort((a, b) => b.date.localeCompare(a.date)) });
+  }
+  // Bills not counted as sales (p365.ts EXCLUDED_KEY): list, mark one (removed from the day at once), or count it again.
+  if (path === '/api/p365/excluded' && method === 'GET') return json({ bills: (await loadExcluded(env.DB)).reverse() });
+  if (path === '/api/p365/excluded' && (method === 'POST' || method === 'DELETE')) {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    const input = method === 'POST' ? await body() : null;
+    const no = String(input?.order_no ?? url.searchParams.get('order_no') ?? '').replace(/^#/, '').trim();
+    if (!/^\d{1,12}$/.test(no)) throw new BadRequest('ใส่เลขบิล Page365 (ตัวเลข)');
+    const list = await loadExcluded(env.DB);
+    if (method === 'DELETE') {
+      const was = list.find((x) => x.order_no === no);
+      if (!was) throw new BadRequest(`บิล #${no} ไม่อยู่ในรายการไม่นับ`);
+      await saveExcluded(env.DB, list.filter((x) => x.order_no !== no));
+      await audit(env.DB, user, 'p365.exclude.undo', no, was);
+      return json({ ok: true, note: `บิล #${no} จะกลับมานับเมื่อดึงหรืออัปโหลดวันที่ ${was.date} อีกครั้ง` });
+    }
+    const o = await env.DB.prepare('SELECT order_no, date, total, units FROM p365_orders WHERE order_no = ?').bind(no).first<{ order_no: string; date: string; total: number; units: number }>();
+    if (!o) throw new BadRequest(`ไม่พบบิล #${no} ในยอดขายที่ดึงมา`);
+    if (!list.some((x) => x.order_no === no)) list.push({ order_no: no, date: o.date, total: o.total, units: o.units, why: String(input?.why ?? '').trim().slice(0, 200) || 'ไม่นับ', by: user, at: new Date().toISOString() });
+    await saveExcluded(env.DB, list);
+    await env.DB.prepare('DELETE FROM p365_orders WHERE order_no = ?').bind(no).run();
+    await refreshP365Day(env, o.date);
+    await audit(env.DB, user, 'p365.exclude', no, o);
+    return json({ ok: true, bill: o });
   }
   if (path === '/api/p365/orders' && method === 'GET') {
     const date = url.searchParams.get('date') ?? '';
@@ -2868,14 +2892,37 @@ const thaiDay = (date: string) => new Date(`${date}T00:00:00+07:00`).toLocaleDat
 /** 10:00: yesterday's file still missing → tag the uploaders with buttons (bot), else a plain webhook note. */
 class IngestError extends Error {}
 
+/** After a bill leaves a day: credits, the day's real totals and the upload count from what is left. */
+async function refreshP365Day(env: Env, date: string) {
+  await recreditDates(env.DB, [date]);
+  const os = await loadOrders(env.DB, [date]);
+  await env.DB.batch([
+    env.DB.prepare('UPDATE actual_sales SET orders = ?, pieces = ?, revenue = ? WHERE date = ?').bind(os.length, os.reduce((n, o) => n + o.units, 0), os.reduce((n, o) => n + o.total, 0), date),
+    env.DB.prepare('UPDATE p365_uploads SET orders = ? WHERE date = ?').bind(os.length, date),
+  ]);
+}
+
 /**
  * Orders into the books, the same way for a file a person uploaded and for the system's own Page365 fetch:
  * normalise (names hashed, exchange slips skipped) → save → credit to campaigns → the day's actual_sales →
  * Page365 costs → the Discord digest. A person's file replaces a day the system fetched, whole.
  */
 async function ingestOrders(env: Env, ctx: ExecutionContext, list: UploadedOrder[], by: string) {
-  const { orders, errors, skipped } = await normaliseOrders(list, env.META_WEBHOOK_VERIFY_TOKEN ?? '');
-  if (!orders.length) throw new IngestError(errors[0] ?? 'อ่านออเดอร์ไม่ได้');
+  const read = await normaliseOrders(list, env.META_WEBHOOK_VERIFY_TOKEN ?? '');
+  const { errors, skipped } = read;
+  if (!read.orders.length) throw new IngestError(errors[0] ?? 'อ่านออเดอร์ไม่ได้');
+  // Bills that don't count: marked on the sales page, or the same bill typed twice (p365.ts duplicateBills).
+  const excluded = await loadExcluded(env.DB);
+  const dups = duplicateBills(read.orders).filter((d) => !excluded.some((x) => x.order_no === d.order.order_no));
+  if (dups.length) {
+    const at = new Date().toISOString();
+    excluded.push(...dups.map((d) => ({ order_no: d.order.order_no, date: d.order.date, total: d.order.total, units: d.order.units, why: `บิลซ้ำกับ #${d.of}`, by: 'auto', at })));
+    await saveExcluded(env.DB, excluded);
+    await audit(env.DB, by, 'p365.duplicate', dups.map((d) => d.order.order_no).join(','), dups.map((d) => ({ order_no: d.order.order_no, of: d.of, total: d.order.total })));
+  }
+  const drop = new Set(excluded.map((x) => x.order_no));
+  const orders = read.orders.filter((o) => !drop.has(o.order_no));
+  if (!orders.length) throw new IngestError('ทุกบิลในไฟล์อยู่ในรายการไม่นับ');
   const dates = [...new Set(orders.map((o) => o.date))].sort();
   if (by !== AUTO_BY) {
     await env.DB.prepare(`DELETE FROM p365_orders WHERE date IN (SELECT date FROM p365_uploads WHERE uploaded_by = ? AND date IN (SELECT value FROM json_each(?)))`)

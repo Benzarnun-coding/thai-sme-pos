@@ -481,6 +481,9 @@ export const api = {
   saveActualSales: (date: string, v: { orders: number | null; pieces: number | null; revenue: number | null }) => call<{ ok: true }>('PUT', `/api/actual-sales/${date}`, v),
   conversions: (date: string, window: Window) => call<{ date: string; cod_fee: number; campaigns: ConversionCampaign[]; fetched_at: string }>('GET', `/api/conversions?date=${date}&window=${window}`),
   salesReport: (window: Window) => call<{ window: Window; rows: SalesRow[]; uploaded: string[]; fetched_at: string; warning: string | null }>('GET', `/api/sales-report?window=${window}`),
+  p365Excluded: () => call<{ bills: P365ExcludedBill[] }>('GET', '/api/p365/excluded'),
+  excludeP365: (order_no: string, why: string) => call<{ ok: true }>('POST', '/api/p365/excluded', { order_no, why }),
+  unexcludeP365: (order_no: string) => call<{ ok: true; note: string }>('DELETE', `/api/p365/excluded?order_no=${encodeURIComponent(order_no)}`),
   p365Uploads: (window: Window) => call<{ uploads: P365Upload[] }>('GET', `/api/p365?window=${window}`),
   p365Orders: (date: string) => call<{ date: string; fees: OrderFees; orders: P365Order[] }>('GET', `/api/p365/orders?date=${date}`),
   p365Upload: (orders: UploadedOrder[]) => call<{ dates: string[]; orders: number; errors: string[]; skipped: number; credits: Record<string, { customer: number; exact: number; approx: number; none: number }>; costs?: { changed: number; missing: string[] } | null }>('POST', '/api/p365/upload', { orders }),
@@ -558,3 +561,5 @@ export const ACTION_LABEL: Record<ActionType, string> = {
 };
 export const LEVEL_LABEL: Record<Level, string> = { campaign: 'แคมเปญ', adset: 'ad set' };
 export const MODE_LABEL: Record<Mode, string> = { stage: 'ตามกลุ่ม', custom: 'กฎเฉพาะ', off: 'ไม่อัตโนมัติ' };
+
+export interface P365ExcludedBill { order_no: string; date: string; total: number; units: number; why: string; by: string; at: string }

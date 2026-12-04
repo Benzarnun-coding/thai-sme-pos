@@ -63,3 +63,14 @@ test('an order tagged in the next hour is still credited, marked approximate', (
   creditOrders(orders, hours, []);
   assert.deepEqual(orders.map((o) => [o.campaign_id, o.match]), [['A', 'approx'], ['A', 'approx']]);
 });
+
+test('duplicateBills: a wholesale bill opened twice is caught, small repeats and named customers are not (Max 2026-12-04)', async () => {
+  const { duplicateBills } = await import('./p365.ts');
+  const items = [{ code: '2041', sku: '2041-CM-MD-32', name: '204/1', qty: 23, price: 8487 }, { code: '2041', sku: '2041-CM-MD-34', name: '204/1', qty: 52, price: 19428 }];
+  const o = (no: string, at: string, extra: any = {}) => ({ order_no: no, date: '2026-12-03', created_at: at, total: 26350.89, subtotal: null, discount: null, shipping: null, cost: null, payment: 'transfer', paid_at: null, units: 75, items, name_hash: null, campaign_id: null, match: 'none' as const, ...extra });
+  const d = duplicateBills([o('36649', '2026-12-03T04:14:13Z'), o('36647', '2026-12-03T03:56:30Z'), o('36646', '2026-12-03T03:46:49Z', { total: 6352.59, units: 18, items: [items[0]] })]);
+  assert.deepEqual(d.map((x) => [x.order.order_no, x.of]), [['36649', '36647']]);
+  const small = [{ code: '5011', sku: '5011-PK-MD-28', name: '501/1', qty: 1, price: 369 }];
+  assert.equal(duplicateBills([o('1', '2026-12-03T01:00:00Z', { units: 1, total: 199, items: small }), o('2', '2026-12-03T02:00:00Z', { units: 1, total: 199, items: small })]).length, 0);
+  assert.equal(duplicateBills([o('1', '2026-12-03T01:00:00Z', { name_hash: 'a' }), o('2', '2026-12-03T02:00:00Z', { name_hash: 'a' })]).length, 0);
+});

@@ -2,7 +2,7 @@
 // product cost, ad spend, profit — with the working for each row and a CSV for Excel.
 
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { api, WINDOW_LABEL, type ActualSales, type ConversionCampaign, type Overview, type P365FetchJob, type P365Upload, type ReferralSummary, type SalesRow, type UploadedOrder, type Window } from './api.ts';
+import { api, WINDOW_LABEL, type ActualSales, type ConversionCampaign, type Overview, type P365ExcludedBill, type P365FetchJob, type P365Upload, type ReferralSummary, type SalesRow, type UploadedOrder, type Window } from './api.ts';
 import { readFirstSheet } from './xlsx.ts';
 import { stageLabel } from './actions.tsx';
 import { baht, num, profitTone, roasTone, when } from './fmt.ts';
@@ -623,8 +623,57 @@ function P365UploadCard({ window, onUploaded, campaignName }: { window: Window; 
           </div>
         </div>
       )}
+      <ExcludedBills onChanged={() => { load(); onUploaded(); }} />
       <P365FetchBox latest={list.find((u) => u.uploaded_by !== 'auto:page365')?.date ?? null} />
     </section>
+  );
+}
+
+/** Bills not counted as sales (Max 4 Dec: a wholesale bill opened twice doubled 3 Dec's profit). */
+function ExcludedBills({ onChanged }: { onChanged: () => void }) {
+  const { toast } = useUi();
+  const [bills, setBills] = useState<P365ExcludedBill[] | null>(null);
+  const [no, setNo] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = () => api.p365Excluded().then((r) => setBills(r.bills)).catch(() => setBills([]));
+  useEffect(() => { load(); }, []);
+  async function add() {
+    if (!no.trim()) return;
+    setBusy(true);
+    try { await api.excludeP365(no.trim(), 'บิลซ้ำ / ไม่ใช่ยอดขาย'); toast(`ไม่นับบิล #${no.trim().replace(/^#/, '')} แล้ว`, 'ok'); setNo(''); load(); onChanged(); }
+    catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(false); }
+  }
+  async function undo(b: P365ExcludedBill) {
+    setBusy(true);
+    try { const r = await api.unexcludeP365(b.order_no); toast(r.note, 'ok'); load(); }
+    catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(false); }
+  }
+  return (
+    <div style={{ marginTop: 16 }}>
+      <h3 style={{ margin: '0 0 4px' }}>บิลที่ไม่นับเป็นยอดขาย</h3>
+      <p className="muted small" style={{ margin: '0 0 8px' }}>บิลซ้ำ (เปิดบิลเดียวกันสองครั้ง) หรือบิลที่ไม่ใช่การขาย ใส่เลขบิล Page365 แล้วกด ไม่นับ → หายจากยอดขาย กำไร และการจับคู่แอดของวันนั้นทันที ดึงหรืออัปโหลดใหม่ก็ไม่กลับมา · ระบบจับเองด้วย ถ้าบิลไม่มีชื่อลูกค้า 10 ตัวขึ้นไป ยอดและสินค้าเหมือนบิลก่อนหน้าในวันเดียวกัน</p>
+      <div className="row gap" style={{ marginBottom: 8 }}>
+        <input value={no} onChange={(e) => setNo(e.target.value)} placeholder="เลขบิล เช่น 36649" inputMode="numeric" style={{ maxWidth: 180 }} onKeyDown={(e) => { if (e.key === 'Enter') add(); }} />
+        <button className="small" disabled={busy || !no.trim()} onClick={add}>ไม่นับ</button>
+      </div>
+      {bills && bills.length > 0 && (
+        <table className="data-table">
+          <thead><tr><th>บิล</th><th>วันที่</th><th className="num">ยอด</th><th className="num">ตัว</th><th>เหตุผล</th><th /></tr></thead>
+          <tbody>
+            {bills.map((b) => (
+              <tr key={b.order_no}>
+                <td><b>#{b.order_no}</b></td>
+                <td>{thaiDay(b.date)}</td>
+                <td className="num">{baht(b.total)}</td>
+                <td className="num">{num(b.units)}</td>
+                <td className="small">{b.why}<div className="muted">{b.by === 'auto' ? 'ระบบจับเอง' : b.by.split('@')[0]} · {when(b.at)}</div></td>
+                <td><button className="ghost small" disabled={busy} onClick={() => undo(b)}>กลับมานับ</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
   );
 }
 

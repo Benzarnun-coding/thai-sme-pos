@@ -228,6 +228,38 @@ function subsetByValue(cand: StoredOrder[], n: number, value: number): { orders:
   return { orders: near, exact: false };
 }
 
+// ---- bills not counted ----
+
+/**
+ * Bills that must not count as sales (Max 2026-12-04: a wholesale order split over several sacks was opened twice in
+ * Page365, so 3 Dec's profit showed ~30,000 instead of ~20,000). Kept in settings `p365_excluded`, applied on every
+ * upload and fetch, so a re-import doesn't bring them back. `by` 'auto' = found by `duplicateBills`.
+ */
+export const EXCLUDED_KEY = 'p365_excluded';
+export interface ExcludedBill { order_no: string; date: string; total: number; units: number; why: string; by: string; at: string }
+
+export async function loadExcluded(db: D1Database): Promise<ExcludedBill[]> {
+  const row = await db.prepare('SELECT value FROM settings WHERE key = ?').bind(EXCLUDED_KEY).first<{ value: string }>();
+  try { const v = JSON.parse(row?.value ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+
+export async function saveExcluded(db: D1Database, list: ExcludedBill[]): Promise<void> {
+  await db.prepare('INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(EXCLUDED_KEY, JSON.stringify(list.slice(-500))).run();
+}
+
+/** The same bill typed twice: no customer on it, ≥ 10 pieces, same day, total and items as an earlier bill. */
+export function duplicateBills(orders: StoredOrder[]): { order: StoredOrder; of: string }[] {
+  const first = new Map<string, string>();
+  const out: { order: StoredOrder; of: string }[] = [];
+  for (const o of [...orders].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.order_no.localeCompare(b.order_no))) {
+    if (o.name_hash || o.units < 10) continue;
+    const k = `${o.date}|${o.total}|${JSON.stringify(o.items.map((i) => [i.sku, i.qty]).sort())}`;
+    const was = first.get(k);
+    if (was) out.push({ order: o, of: was }); else first.set(k, o.order_no);
+  }
+  return out;
+}
+
 // ---- storage ----
 
 export async function saveOrders(db: D1Database, orders: StoredOrder[], by: string): Promise<void> {
