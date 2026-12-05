@@ -74,3 +74,11 @@ test('duplicateBills: a wholesale bill opened twice is caught, small repeats and
   assert.equal(duplicateBills([o('1', '2026-12-03T01:00:00Z', { units: 1, total: 199, items: small }), o('2', '2026-12-03T02:00:00Z', { units: 1, total: 199, items: small })]).length, 0);
   assert.equal(duplicateBills([o('1', '2026-12-03T01:00:00Z', { name_hash: 'a' }), o('2', '2026-12-03T02:00:00Z', { name_hash: 'a' })]).length, 0);
 });
+
+test('a wholesale bill (no customer, ≥ 10 pieces) is never credited to an ad by hour and value (Benz 2026-12-06)', () => {
+  const big = { ...order('1', '10:56', 26350.89), units: 75 };
+  const orders = [big, order('2', '10:58', 649)];
+  creditOrders(orders, [{ campaign_id: 'A', hour: '10:00', purchases: 1, value: 26350 }], []);
+  assert.equal(orders[0].match, 'none');
+  assert.equal(orders[0].campaign_id, null);
+});

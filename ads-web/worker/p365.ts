@@ -139,6 +139,9 @@ const NODE_LIMIT = 40_000;
  * campaign's tagged purchases (count and value, which may or may not include the COD fee) are covered by
  * orders created in that hour, then in the neighbouring hours for what is left. Mutates match/campaign_id.
  */
+/** A bill typed by hand for a wholesale buyer: no chat customer on it and 10 pieces or more. Never an ad sale by time + value. */
+export const isWholesale = (o: Pick<StoredOrder, 'name_hash' | 'units'>) => !o.name_hash && o.units >= 10;
+
 export function creditOrders(orders: StoredOrder[], hours: HourBudget[], referrals: ReferralLink[]): { customer: number; exact: number; approx: number; none: number } {
   const byHash = new Map<string, ReferralLink[]>();
   for (const r of referrals) if (r.campaign_id) (byHash.get(r.name_hash) ?? byHash.set(r.name_hash, []).get(r.name_hash)!).push(r);
@@ -161,8 +164,9 @@ export function creditOrders(orders: StoredOrder[], hours: HourBudget[], referra
     if (b && b.n > 0) { b.n--; b.value = Math.max(0, b.value - o.total); }
   }
 
-  // 2. Same hour: find, per campaign, the orders whose totals add up to the tagged value.
-  const open = () => orders.filter((o) => o.match === 'none');
+  // 2. Same hour: find, per campaign, the orders whose totals add up to the tagged value. Wholesale bills are left out
+  // (Benz 2026-12-06: 3 Dec's #36647, 75 pieces / 26,351, and #36646 were credited to ads by time and value alone).
+  const open = () => orders.filter((o) => o.match === 'none' && !isWholesale(o));
   const solveHour = (hour: string, slack: number) => {
     const budgets = [...remaining.values()].filter((b) => b.hour === hour && b.n > 0);
     if (!budgets.length) return;
@@ -252,7 +256,7 @@ export function duplicateBills(orders: StoredOrder[]): { order: StoredOrder; of:
   const first = new Map<string, string>();
   const out: { order: StoredOrder; of: string }[] = [];
   for (const o of [...orders].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.order_no.localeCompare(b.order_no))) {
-    if (o.name_hash || o.units < 10) continue;
+    if (!isWholesale(o)) continue;
     const k = `${o.date}|${o.total}|${JSON.stringify(o.items.map((i) => [i.sku, i.qty]).sort())}`;
     const was = first.get(k);
     if (was) out.push({ order: o, of: was }); else first.set(k, o.order_no);
