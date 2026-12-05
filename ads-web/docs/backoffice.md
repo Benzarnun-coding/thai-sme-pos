@@ -249,3 +249,9 @@ that the catalog doesn't know.
 Asked: one stock sheet per shop, each cut by the order-sheet groups of its suppliers: AR ← AR · BB ← เจ๊ศรี, ส.ประสาน,
 NBG, แพลนเนท, KM, J.Big, ป.ไพรศาล, พี่เปีย · BBW ← นอร์ท · BT ← BT · GG ← GG · CM ← CM · CN ← CYD โกดังจีน; and a return
 ("ตีกลับ") scanned/keyed puts the product back into stock.
+
+## Idea #44 (open): manual "ตัดสต็อก" button per sheet
+
+Moss asked for a cut-stock button on each group's row (next to รูปภาพ / พิมพ์ / Excel) because files are split by shop and
+products are sometimes moved to another shop. Today the cut is automatic when a round is saved/ticked (`syncRoundStock`,
+`worker/stock.ts`). Not built yet — waiting for answers in the PR (what the button should do, and whether the automatic cut stays).
