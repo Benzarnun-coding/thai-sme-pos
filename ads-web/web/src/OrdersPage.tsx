@@ -1080,7 +1080,7 @@ function PaymentCard({ totals, onExport, busy, payments, onPay }: {
   const suppliers = totals.filter((t) => t.kind === 'supplier' || t.name === MISSING_GROUP);
   const paidSum = totals.reduce((n, t) => n + (payments.get(t.name)?.paid ?? 0), 0);
   const settled = suppliers.filter((t) => payments.get(t.name)?.done).length;
-  const share = pricedShare(totals);
+  const share = pricedShare(suppliers);
   return (
     <section className="card table-card po-payments">
       <div className="table-card-head">
@@ -1090,7 +1090,7 @@ function PaymentCard({ totals, onExport, busy, payments, onPay }: {
           <span className="pill">ภายใน · ไม่ส่งร้าน</span>
           <span className="muted small">ร้านค้า ฿{num(suppliers.reduce((n, t) => n + t.amount, 0))} · ทุกกลุ่ม ฿{num(sum('amount'))} · ได้จริง {num(sum('received'))} ชิ้น</span>
           {suppliers.length > 0 && <span className={`pill ${settled === suppliers.length ? 'on' : ''}`}>จ่ายแล้ว {settled}/{suppliers.length} ร้าน · ฿{num(paidSum)}</span>}
-          {share !== null && <span className={`pill ${share >= PRICED_GOAL ? 'on' : 'warn'}`} title={`ชิ้นที่ได้จริงที่มีทุนแล้ว จึงอยู่ในยอดเงิน · เป้า ${PRICED_GOAL}% · ชิ้นที่ยังไม่มีทุนไม่ถูกนับในยอด เติมทุนที่หน้างานค้าง`}>มีทุน {share}% ของชิ้น · เป้า {PRICED_GOAL}%</span>}
+          {share !== null && <span className={`pill ${share >= PRICED_GOAL ? 'on' : 'warn'}`} title={`เฉพาะร้านที่ต้องโอนเงิน (ไม่นับโกดังของเรา): ชิ้นที่ได้จริงที่มีทุนแล้ว จึงอยู่ในยอดโอน · เป้า ${PRICED_GOAL}% · ชิ้นที่ยังไม่มีทุนไม่ถูกนับ ยอดโอนร้านนั้นจึงต่ำกว่าจริง เติมทุนที่หน้างานค้าง`}>ร้านที่ต้องโอน มีทุน {share}% ของชิ้น · เป้า {PRICED_GOAL}%</span>}
           {sum('unpriced') > 0 && <span className="pill warn">ยังไม่มีทุน {num(sum('unpriced'))} ชิ้น</span>}
         </button>
         <button className="small primary" onClick={onExport} disabled={busy}><Icon name="down" size={14} /> Excel สรุปจ่ายร้าน (ภายใน)</button>
@@ -1100,7 +1100,7 @@ function PaymentCard({ totals, onExport, busy, payments, onPay }: {
           <table className="data-table">
             <thead>
               <tr>
-                <th>ร้าน / โกดัง</th><th>ประเภท</th><th className="num">สั่ง</th><th className="num">ของไม่มี</th><th className="num">ได้จริง</th><th className="num">ยอดเงิน</th><th className="num">ขาดทุน</th>
+                <th>ร้าน / โกดัง</th><th>ประเภท</th><th className="num">สั่ง</th><th className="num">ของไม่มี</th><th className="num">ได้จริง</th><th className="num">ยอดเงิน</th><th className="num">ยังไม่มีทุน</th>
                 <th className="num">จ่ายจริง</th><th className="center">จ่ายแล้ว</th><th className="num">ส่วนต่าง</th><th>หมายเหตุ</th>
               </tr>
             </thead>

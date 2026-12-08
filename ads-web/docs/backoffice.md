@@ -139,7 +139,7 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
   Excel "สรุปจ่ายร้าน (ภายใน)" (`paymentWorkbook`). Payments: amount, "จ่ายแล้ว" tick (no amount = the amount owed),
   note (`purchase_payments`, `PUT /api/purchase/payments`). "ยอดค้างจ่ายร้าน" = last 60 days of rounds not ticked
   paid (`GET /api/purchase/ledger`).
-- "มีทุน xx% ของชิ้น · เป้า 95%" on the ยอดจ่ายร้าน card (Max 2026-12-08, so the books don't leak): received pieces with a cost ÷ all received pieces, every group, rounded down (`pricedShare`); green at ≥ 95%, orange below. Pieces without a cost are not in the amount owed — fill them on งานค้าง.
+- "ร้านที่ต้องโอน มีทุน xx% ของชิ้น · เป้า 95%" on the ยอดจ่ายร้าน card (Max 2026-12-08, so the books don't leak; admins must see how much to transfer to each shop): received pieces with a cost ÷ all received pieces, suppliers + เก็บตกแทน only (our own warehouses left out — round 3 of 8 Dec: 84% with them, far lower without), rounded down (`pricedShare`); green at ≥ 95%, orange below. Pieces without a cost are not in the amount owed — fill them on งานค้าง.
 - Baseline 2026-10-13: today's Bigseller file 304/335 pieces matched.
 
 ## Units sold `/catalog/sales`
