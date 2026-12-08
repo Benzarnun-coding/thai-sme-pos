@@ -798,7 +798,9 @@ export const STOCK_GROUP = 'พี่เปีย';
 export const GOSELL_GROUP = 'GoSell';
 
 /** How moves and out-of-stock ticks are keyed on the page: the SKU (a SKU is on one line per round). */
-export const lineKey = (l: Pick<PurchaseLine, 'sku'>) => l.sku;
+/** Key of an out-of-stock tick: group + SKU. By SKU alone, one SKU on two sheets (PK and J.BIG, 8 Dec round 3) was
+ * ticked on both when only one shop had none: the other shop's amount dropped and the piece was bought twice. */
+export const lineKey = (l: Pick<PurchaseLine, 'sku' | 'group'>) => moveKey(l.group, l.sku);
 
 /**
  * Every ticked line of the round, with the ticked quantity, as one group named เก็บตกแทน. Labels are the product's own

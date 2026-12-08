@@ -232,8 +232,8 @@ test('ticked out-of-stock lines become the เก็บตกแทน sheet', a
   const lines = buildLines(readOrderItems(RAW), lookup);
   const jbig = lines.find((l) => l.group === 'J.BIG')!;
   const pk = lines.find((l) => l.sku === '5011-PK-MD-30')!;
-  // a supplier moved to another one keeps its tick (keyed by SKU)
-  assert.equal(lineKey(jbig), jbig.sku);
+  // ticks are per sheet: the same SKU on another sheet is not out of stock (8 Dec round 3: PK ticked, J.BIG was not)
+  assert.notEqual(lineKey(jbig), lineKey({ ...jbig, group: 'PK' }));
   assert.equal(missingGroup(lines, new Map(), lookup), null);
   const g = missingGroup(lines, new Map([[lineKey(jbig), 1], [lineKey(pk), 5]]), lookup)!;
   assert.equal(g.name, MISSING_GROUP);
@@ -274,7 +274,7 @@ test('sales store of each order: TikTok / Shopee from the shipping name, store f
 });
 
 test('what we pay: ทุน H only (ราคาร้านค้า ignored), typed price fills/corrects it; out-of-stock pieces are not paid', async () => {
-  const { priceOf, withPrices, supplierTotals, pricedShare, transferList, transferText, transfersFromLedger, missingGroup, paymentWorkbook } = await import('../web/src/purchase.ts');
+  const { priceOf, withPrices, supplierTotals, pricedShare, transferList, transferText, transfersFromLedger, missingGroup, paymentWorkbook, lineKey } = await import('../web/src/purchase.ts');
   const rows = [
     row({ tab: 'BB', sku: 'J41-BB-BL-34', code: 'J41-2', color: 'BL', size: '34', shop: 'แพลนเนท', cost: 150, shop_price: 145 }),
     row({ tab: 'BB', sku: 'J41-BB-BL-38', code: 'J41-2', color: 'BL', size: '38', shop: 'แพลนเนท', cost: 150 }),
@@ -291,7 +291,7 @@ test('what we pay: ทุน H only (ราคาร้านค้า ignored),
 
   const items = readOrderItems([{ SKU: 'J41-BB-BL-34', 'จำนวน': '3' }, { SKU: 'J41-BB-BL-38', 'จำนวน': '1' }, { SKU: 'X-BB-BL-30', 'จำนวน': '2' }, { SKU: '5011-PK-MD-30', 'จำนวน': '2' }]);
   const lines = withPrices(buildLines(items, lookup), lookup);
-  const missing = new Map([['J41-BB-BL-34', 1]]);
+  const missing = new Map([[lineKey({ group: 'แพลนเนท', sku: 'J41-BB-BL-34' }), 1]]);
   const pia = missingGroup(lines, missing, lookup)!;
   const totals = supplierTotals([...groupLines(lines), pia], missing);
   assert.deepEqual(totals.map((t) => [t.name, t.ordered, t.missing, t.received, t.amount, t.unpriced]), [
@@ -383,7 +383,7 @@ test('ตรวจสอบ rows get their size: from Bigseller\'s option text w
 });
 
 test('a name typed for a product replaces code + colour on every sheet, every size', async () => {
-  const { withPrices, missingGroup } = await import('../web/src/purchase.ts');
+  const { withPrices, missingGroup, lineKey } = await import('../web/src/purchase.ts');
   const lookup = makeLookup(CATALOG, new Map(), new Map(), new Map([['PK|5011-PK-MD', 'ยีนส์ 501 มิดไนท์ (ใหม่)']]));
   const lines = buildLines(readOrderItems(RAW), lookup);
   const pk = groupLines(lines).find((g) => g.name === 'PK')!;
@@ -391,7 +391,7 @@ test('a name typed for a product replaces code + colour on every sheet, every si
   // reopened rounds and the เก็บตกแทน sheet use it too
   const reopened = withPrices([{ ...pk.lines[1], label: 'old' }], lookup);
   assert.equal(reopened[0].label, 'ยีนส์ 501 มิดไนท์ (ใหม่)');
-  const pia = missingGroup(lines, new Map([['5011-PK-MD-30', 1]]), lookup)!;
+  const pia = missingGroup(lines, new Map([[lineKey(pk.lines[1]), 1]]), lookup)!;
   assert.equal(pia.lines[0].label, 'ยีนส์ 501 มิดไนท์ (ใหม่)');
 });
 
@@ -526,4 +526,22 @@ test('PK stock shortfall keeps what is on hand and sends the rest to ส.ปร�
   // reopening this same round adds its cut back, so the split does not grow
   const reopen = run({ ...base, balance: new Map([[sku, 0]]), cuts: [{ order: 'C1', sku, ref: '2026-12-02#1', qty: 2 }] });
   assert.deepEqual(reopen.lines.map((l) => [l.group, l.qty]), split.lines.map((l) => [l.group, l.qty]));
+});
+
+test('one SKU on two sheets: a tick on one is not a tick on the other, on the page or on re-save (8 Dec round 3)', async () => {
+  const { lineKey, missingGroup, supplierTotals, groupLines } = await import('../web/src/purchase.ts');
+  const { carryMissing } = await import('./purchase.ts');
+  const l = (group: string, price: number) => ({ group, kind: 'supplier' as const, sku: '20031-PK-NV-36', tab: 'PK', product: 'PK|20031-PK-NV', label: '2003-1 กรม', size: '36', qty: 1, note: '', orders: [] as string[], price });
+  const lines = [l('PK', 116), l('J.BIG', 116)];
+  const missing = new Map([[lineKey(lines[0]), 1]]);
+  const totals = supplierTotals(groupLines(lines), missing);
+  assert.deepEqual(totals.map((t) => [t.name, t.received, t.amount]).sort(), [['J.BIG', 1, 116], ['PK', 0, 0]]);
+  assert.equal(missingGroup(lines, missing, null)!.pieces, 1, 'one piece to buy elsewhere, not two');
+
+  const saved = [{ grp: 'PK', sku: 'A', qty: 1, missing: 0 }, { grp: 'J.BIG', sku: 'A', qty: 1, missing: 0 }];
+  carryMissing([{ grp: 'PK', sku: 'A', missing: 1 }], saved);
+  assert.deepEqual(saved.map((x) => x.missing), [1, 0], 're-save keeps the tick on PK only');
+  const moved = [{ grp: 'CN', sku: 'A', qty: 1, missing: 0 }, { grp: 'J.BIG', sku: 'A', qty: 1, missing: 0 }];
+  carryMissing([{ grp: 'PK', sku: 'A', missing: 1 }, { grp: 'J.BIG', sku: 'B', missing: 1 }], moved);
+  assert.deepEqual(moved.map((x) => x.missing), [1, 0], 'PK moved to CN: the tick follows to CN, J.BIG stays as it was');
 });

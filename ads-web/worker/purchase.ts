@@ -92,6 +92,25 @@ export function validatePurchase(input: any): { date: string; round: number; fil
   return { date, round, file: cleanText(input?.file, 200), lines, items, extra: validateExtra(input?.extra) };
 }
 
+/**
+ * Earlier ticks onto the lines being saved: same group + SKU; a tick whose line is gone (moved to another shop) goes to
+ * one new line of that SKU. Never by SKU alone onto a line that is still there: one SKU on two sheets (PK + J.BIG,
+ * 8 Dec round 3) must not be out of stock at both.
+ */
+export function carryMissing(old: { grp: string; sku: string; missing: number }[], lines: { grp: string; sku: string; qty: number; missing: number }[]): void {
+  const key = (g: string, s: string) => `${g}\u0000${s}`;
+  const now = new Set(lines.map((l) => key(l.grp, l.sku)));
+  const byLine = new Map(old.map((o) => [key(o.grp, o.sku), o.missing]));
+  const orphan = new Map<string, number>();
+  for (const o of old) if (!now.has(key(o.grp, o.sku))) orphan.set(o.sku, (orphan.get(o.sku) ?? 0) + o.missing);
+  for (const l of lines) {
+    const k = key(l.grp, l.sku);
+    let n = byLine.get(k) ?? 0;
+    if (!byLine.has(k) && orphan.has(l.sku)) { n = orphan.get(l.sku)!; orphan.delete(l.sku); }
+    l.missing = Math.min(l.qty, n);
+  }
+}
+
 export async function savePurchase(db: D1Database, p: ReturnType<typeof validatePurchase>, user: string): Promise<PurchaseUpload> {
   const id = `${p.date}#${p.round}`;
   const groups = new Map<string, { name: string; kind: string; pieces: number }>();
@@ -103,11 +122,9 @@ export async function savePurchase(db: D1Database, p: ReturnType<typeof validate
   const pieces = p.lines.reduce((n, l) => n + l.qty, 0);
   const review = p.lines.filter((l) => l.kind === 'review').reduce((n, l) => n + l.qty, 0);
   const now = new Date().toISOString();
-  // Out-of-stock ticks made earlier on this round survive a re-save: same group + SKU first, else the same SKU.
+  // Out-of-stock ticks made earlier on this round survive a re-save (see carryMissing).
   const old = (await db.prepare('SELECT grp, sku, missing FROM purchase_lines WHERE upload_id = ?1 AND missing > 0').bind(id).all<{ grp: string; sku: string; missing: number }>()).results;
-  const byLine = new Map(old.map((o) => [`${o.grp}\u0000${o.sku}`, o.missing]));
-  const bySku = new Map(old.map((o) => [o.sku, o.missing]));
-  for (const l of p.lines) l.missing = Math.min(l.qty, byLine.get(`${l.grp}\u0000${l.sku}`) ?? bySku.get(l.sku) ?? 0);
+  carryMissing(old, p.lines);
   const missing = p.lines.reduce((n, l) => n + l.missing, 0);
   const upload: PurchaseUpload = { id, date: p.date, round: p.round, file: p.file, pieces, review, missing, groups: [...groups.values()], saved_by: user, saved_at: now };
   const insert = `INSERT INTO purchase_lines (upload_id, grp, kind, sku, tab, label, size, qty, note, orders, missing, stores, price, price_source)

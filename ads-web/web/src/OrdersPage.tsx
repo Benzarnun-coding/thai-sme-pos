@@ -74,12 +74,24 @@ export function OrdersApp() {
   const [moves, setMoves] = useState<Map<string, string>>(new Map());
   // Out of stock, as ticked on the page after the supplier answered: lineKey → pieces. Saved to D1 on every tick.
   const [missing, setMissingMap] = useState<Map<string, number>>(new Map());
-  const moveLine = (l: PurchaseLine, to: string) => setMoves((m) => {
-    const n = new Map(m), k = moveKey(l.from ?? l.group, l.sku);
-    n.delete(l.sku); // a key from before moves were per group
-    if (to.trim()) n.set(k, to.trim()); else n.delete(k);
-    return n;
-  });
+  const moveLine = (l: PurchaseLine, to: string) => {
+    setMoves((m) => {
+      const n = new Map(m), k = moveKey(l.from ?? l.group, l.sku);
+      n.delete(l.sku); // a key from before moves were per group
+      if (to.trim()) n.set(k, to.trim()); else n.delete(k);
+      return n;
+    });
+    // an out-of-stock tick follows its line to the new sheet (ticks are per group + SKU)
+    const dest = to.trim() || (l.from ?? l.group);
+    setMissingMap((m) => {
+      const n = m.get(lineKey(l));
+      if (!n || dest === l.group) return m;
+      const x = new Map(m);
+      x.delete(lineKey(l));
+      x.set(lineKey({ sku: l.sku, group: dest }), n);
+      return x;
+    });
+  };
 
   useEffect(() => { api.purchases().then((r) => setHistory(r.uploads)).catch(() => {}); }, []);
   // Owed vs paid per round and supplier, last 60 days (from the rounds as saved + payments recorded).
@@ -297,7 +309,7 @@ export function OrdersApp() {
         setMoves(new Map([...was].filter(([sku, g]) => g.size === 1 && fresh.get(sku)?.size === 1 && !fresh.get(sku)!.has([...g][0])).map(([sku, g]) => [moveKey([...fresh.get(sku)!][0], sku), [...g][0]])));
         // names typed for rows not in the catalog (catalog products get theirs from catalog_labels)
         setLabelEdits(new Map(saved.filter((l) => !l.tab && l.label && l.label !== '(ไม่มี SKU)' && l.label !== l.sku && !l.label.startsWith(spuOf(l.sku))).map((l) => [l.sku, l.label])));
-        setMissingMap(new Map(saved.filter((l) => l.missing > 0).map((l) => [lineKey({ sku: l.sku }), l.missing])));
+        setMissingMap(new Map(saved.filter((l) => l.missing > 0).map((l) => [lineKey({ sku: l.sku, group: l.grp }), l.missing])));
         toast(`ไฟล์นี้เคยบันทึกเป็น ${thaiShortDate(same.date)} ${roundLabel(same.round)} · เปิดรอบเดิมพร้อมการย้ายร้านและติ๊กของไม่มี · ดาวน์โหลด/พิมพ์/ติ๊ก จะอัปเดตรอบนี้ (เติมเลขคำสั่งซื้อ)`, 'info');
       }
     } catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(''); }
@@ -322,7 +334,7 @@ export function OrdersApp() {
       // Saving over a round that already had out-of-stock ticks keeps them; show them here too.
       if (upload.missing > 0) {
         const { lines: saved } = await api.purchaseLines(upload.id);
-        setMissingMap(new Map(saved.filter((l) => l.missing > 0).map((l) => [lineKey({ sku: l.sku }), l.missing])));
+        setMissingMap(new Map(saved.filter((l) => l.missing > 0).map((l) => [lineKey({ sku: l.sku, group: l.grp }), l.missing])));
       }
       return true;
     } catch (e: any) { toast(`บันทึกประวัติไม่ได้: ${e.message}`, 'bad'); return false; }
@@ -482,7 +494,7 @@ export function OrdersApp() {
       setViewing({ upload: u, lines: saved.map(fromSaved) });
       setMoves(new Map());
       setLabelEdits(new Map());
-      setMissingMap(new Map(saved.filter((l) => l.missing > 0).map((l) => [lineKey({ sku: l.sku }), l.missing])));
+      setMissingMap(new Map(saved.filter((l) => l.missing > 0).map((l) => [lineKey({ sku: l.sku, group: l.grp }), l.missing])));
       setData(null);
       setFb(null);
       setManual([]);

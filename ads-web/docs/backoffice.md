@@ -127,7 +127,7 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
   SKU, qty, group, order numbers, `missing`, price; tracking numbers never saved; the สั่งของ page shows them next to each order number from the file you just loaded, not on reopened rounds) and `purchase_items` (order + SKU +
   qty + store, for units sold). Tracking next to the order number (idea #27) shows only while the Bigseller file is open in the browser; a round reopened from history has none (open question: keep the full number?). Uploading the same file again (by file name) reopens that round and fills in what's new.
 - Out of stock: tick "ของไม่มี" (all or N pieces; `PUT /api/purchase/missing`, kept across re-saves) → the round's
-  "เก็บตกแทน" sheet (`missingGroup`, `MISSING_GROUP`), picked up elsewhere instead. It was called "พี่เปีย" until
+  "เก็บตกแทน" sheet (`missingGroup`, `MISSING_GROUP`), picked up elsewhere instead. Ticks are per sheet + SKU (`lineKey`; until 2026-12-08 by SKU alone, so one SKU on two sheets — PK and J.BIG, 8 Dec round 3 — showed as out of stock on both: the other shop's amount dropped and the เก็บตกแทน file listed it twice). Moving a ticked row takes its tick along; a re-save keeps ticks by sheet + SKU and moves one only when its row went to another sheet (`carryMissing`). It was called "พี่เปีย" until
   2026-10-15; that name is now the stock branch below (payments recorded under the old name were renamed).
 - Order page: the "พี่เปีย" and "GoSell" group tables have a "คงเหลือ" column = current stock balance (same numbers as `/catalog/stock`, read-only; idea #13).
 - พี่เปีย stock: rows of stock products (`stock_items`) go to the "พี่เปีย" group (`STOCK_GROUP`, kind warehouse, no
