@@ -437,12 +437,23 @@ async function loadBrief(env: Env, opts: { photoOnly?: boolean } = {}) {
     const keep = async <T extends { code: string }>(l: T[]) => { const ok = await Promise.all(l.map((x) => has(x.code))); return l.filter((_, n) => ok[n]); };
     [explore, winners] = await Promise.all([keep(explore), keep(winners)]);
   }
-  const promos = new Map(products.map((p) => [lc(p.code), p.promo ?? ''] as [string, string]).filter(([, v]) => v));
+  // The price on the picture: the promo typed on the web, else the catalog's selling price for one piece (8 Dec: with
+  // no price the ad gate refused 301/3, 801/1 and 500/1 — rule 2 wants a price on every picture).
+  const promos = new Map(products.map((p) => [lc(p.code), p.promo || (p.price_min ? `1 ตัว ${Math.round(p.price_min)}` : '')] as [string, string]).filter(([, v]) => v));
   let tasks = planTasks({ free: want, ...ti, winners, results: lessons?.images ?? [], explore, promos });
   // The site's own pictures never run dry (Benz 2026-12-08 "ละแก้เลย"): every product with a photo already tried in
   // every way → start the round again, as if nothing had been tried, so new pictures keep coming.
+  // Round two skips what the AI drew in the last 7 days, and takes the products it drew longest ago first (8 Dec:
+  // forgetting everything made it draw 801/3 "offer3" seven times in a row).
   if (opts.photoOnly && !tasks.length && want > 0) {
-    tasks = planTasks({ free: want, ...ti, tried: new Map(), winners, results: lessons?.images ?? [], explore, promos });
+    const { results: recent } = await env.DB.prepare(`SELECT code, hook, max(created_at) AS at FROM creative_candidates WHERE created_by = 'ai' AND full IS NOT NULL AND created_at >= ? GROUP BY code, hook`)
+      .bind(new Date(Date.now() - 7 * 86_400_000).toISOString()).all<{ code: string; hook: string; at: string }>();
+    const tried = new Map<string, Set<string>>();
+    for (const r of recent) (tried.get(lc(r.code)) ?? tried.set(lc(r.code), new Set()).get(lc(r.code))!).add(r.hook);
+    const last = (code: string) => recent.filter((r) => lc(r.code) === lc(code)).reduce((m, r) => (r.at > m ? r.at : m), '');
+    const oldestFirst = [...explore].sort((a, b) => last(a.code).localeCompare(last(b.code)));
+    tasks = planTasks({ free: want, ...ti, tried, winners, results: lessons?.images ?? [], explore: oldestFirst, promos });
+    if (!tasks.length) tasks = planTasks({ free: want, ...ti, tried: new Map(), winners: [], results: lessons?.images ?? [], explore: oldestFirst, promos });
     if (tasks.length) await audit(env.DB, 'ai', 'studio.image.ai.restart', 'creative_candidates', { tasks: tasks.length, why: 'งานภาพหมด เริ่มรอบใหม่จากสินค้าที่มีรูป' });
   }
   return { ...b, month: goal?.month ?? null, products: rows, tasks, lessons, task_labels: TASK_LABEL, variables: VARIABLES.map((v) => ({ key: v.key, label: v.label })), voice: await studio.customerVoice(env.DB).catch(() => '') };
