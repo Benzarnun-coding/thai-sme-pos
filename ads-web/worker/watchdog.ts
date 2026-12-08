@@ -13,6 +13,8 @@ export interface WatchFacts {
   last_run: { run_at: string; errors: number; first_error: string | null } | null;
   openai_key: boolean;
   ai_images_yesterday: number;
+  /** why the site made no picture, from the last 24 h of the audit (empty task list), if it says */
+  ai_images_why?: string | null;
   /** audit actions of the last 24 h that mean something failed: action → count + last detail */
   failures: Record<string, { n: number; last: string }>;
   kill_switch: boolean;
@@ -43,7 +45,7 @@ export function findIssues(f: WatchFacts): string[] {
   if (!f.last_run) out.push('📊 ไม่เจอรอบกฎแอดเลย — ตารางเวลา 08:00/20:00 อาจไม่ทำงาน');
   else if (hoursSince(f.last_run.run_at, f.now) > 15) out.push(`📊 กฎแอดไม่ได้รันมา ${Math.round(hoursSince(f.last_run.run_at, f.now))} ชม. (รอบล่าสุด ${bkk(f.last_run.run_at)})`);
   else if (f.last_run.errors) out.push(`📊 รอบกฎแอดล่าสุด (${bkk(f.last_run.run_at)}) มี error ${f.last_run.errors} ข้อ: ${(f.last_run.first_error ?? '').slice(0, 160)}`);
-  if (f.openai_key && f.ai_images_yesterday === 0 && !f.failures['studio.image.ai.error']) out.push('🖼 เมื่อวานระบบไม่ได้ทำภาพเองเลย (มีกุญแจ OpenAI แต่ไม่มีภาพใหม่) — อาจไม่มีงานในการ์ด หรือเงิน OpenAI หมด');
+  if (f.openai_key && f.ai_images_yesterday === 0 && !f.failures['studio.image.ai.error']) out.push(`🖼 24 ชม. ที่ผ่านมาระบบไม่ได้ทำภาพเองเลย (ขั้นต่ำวันละ 5) — ${f.ai_images_why ?? 'ไม่รู้สาเหตุ: ดูหน้าตั้งค่า › ภาพ AI (กุญแจ OpenAI, เงินในบัญชี, ปุ่มทำภาพเองเปิดอยู่ไหม)'}`);
   for (const [action, x] of Object.entries(f.failures)) {
     const quota = /quota|billing|insufficient|credit/i.test(x.last);
     out.push(`⚠️ ${LABEL[action] ?? action} ${x.n} ครั้งใน 24 ชม.${quota ? ' — น่าจะเงินในบัญชี AI หมด เติมเงินที่ platform.openai.com' : ''}: ${x.last.slice(0, 160)}`);
@@ -61,7 +63,7 @@ export function watchMessage(issues: string[], mention: string): string {
 export async function gatherFacts(db: D1Database, opts: { p365Login: () => Promise<{ ok: boolean; error: string | null } | null>; openaiKey: boolean; yesterday: string; now?: Date }): Promise<WatchFacts> {
   const now = opts.now ?? new Date();
   const since = new Date(now.getTime() - 86_400_000).toISOString();
-  const [chat, up, run, imgs, fails, ks, login] = await Promise.all([
+  const [chat, up, run, imgs, fails, ks, login, none] = await Promise.all([
     db.prepare('SELECT max(at) AS at FROM chat_messages').first<{ at: string | null }>().catch(() => null),
     db.prepare('SELECT count(*) AS n FROM p365_uploads WHERE date = ?').bind(opts.yesterday).first<{ n: number }>().catch(() => null),
     db.prepare('SELECT run_at, report FROM runs WHERE dry_run = 0 ORDER BY run_at DESC LIMIT 1').first<{ run_at: string; report: string }>().catch(() => null),
@@ -70,6 +72,7 @@ export async function gatherFacts(db: D1Database, opts: { p365Login: () => Promi
                 FROM audit a WHERE a.at >= ?1 AND a.action IN (SELECT value FROM json_each(?2)) GROUP BY action`).bind(since, JSON.stringify(FAILURE_ACTIONS)).all<{ action: string; n: number; last: string | null }>().catch(() => ({ results: [] as { action: string; n: number; last: string | null }[] })),
     db.prepare(`SELECT value FROM settings WHERE key = 'kill_switch'`).first<{ value: string }>().catch(() => null),
     opts.p365Login().catch((err) => ({ ok: false, error: String(err?.message ?? err) })),
+    db.prepare(`SELECT detail FROM audit WHERE action = 'studio.image.ai.none' AND at >= ? ORDER BY at DESC LIMIT 1`).bind(since).first<{ detail: string }>().catch(() => null),
   ]);
   let lastRun: WatchFacts['last_run'] = null;
   if (run) {
@@ -80,6 +83,7 @@ export async function gatherFacts(db: D1Database, opts: { p365Login: () => Promi
   return {
     now: now.toISOString(), p365_login: login, last_chat_at: chat?.at ?? null, yesterday_orders_in: (up?.n ?? 0) > 0, last_run: lastRun,
     openai_key: opts.openaiKey, ai_images_yesterday: imgs?.n ?? 0,
+    ai_images_why: none ? (() => { try { return String(JSON.parse(none.detail).why ?? '') || null; } catch { return null; } })() : null,
     failures: Object.fromEntries(fails.results.map((r) => [r.action, { n: r.n, last: r.last ?? '' }])), kill_switch: ks?.value === 'true',
   };
 }

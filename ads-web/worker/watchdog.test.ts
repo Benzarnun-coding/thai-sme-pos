@@ -42,3 +42,10 @@ test('facts from the database: failures of the last 24 h only, the last real run
   assert.equal(f.ai_images_yesterday, 1);
   assert.deepEqual(f.failures, { 'bill.send_failed': { n: 2, last: 'b' } });
 });
+
+test('no pictures: the alert says why when the audit knows (Benz 2026-12-08)', () => {
+  const issues = findIssues({ now: '2026-12-08T03:00:00.000Z', p365_login: null, last_chat_at: '2026-12-08T02:50:00.000Z', yesterday_orders_in: true,
+    last_run: { run_at: '2026-12-08T01:00:00.000Z', errors: 0, first_error: null }, openai_key: true, ai_images_yesterday: 0, ai_images_why: 'ไม่มีงานภาพ', failures: {}, kill_switch: false });
+  assert.equal(issues.length, 1);
+  assert.match(issues[0], /ไม่ได้ทำภาพ.*ไม่มีงานภาพ/);
+});

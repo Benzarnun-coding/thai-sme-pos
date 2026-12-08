@@ -278,6 +278,19 @@ async function runBrain(env: Env, trigger: string, opts: { dry?: boolean } = {})
 }
 
 /** Watchdog (watchdog.ts): today's facts and what is wrong. `post` = tag Benz and Max when something is (or always, for a test). */
+/** The watchdog's Discord post, tagging Benz and Max when there are issues (none = the test message). */
+async function postWatch(env: Env, issues: string[]): Promise<boolean> {
+  if (!env.DISCORD_BOT_TOKEN || !env.DISCORD_CHANNEL_ID) return false;
+  const ids = idList(env.DISCORD_APPROVER_IDS);
+  const mention = ids.map((id) => `<@${id}>`).join(' ');
+  const content = issues.length ? watchMessage(issues, mention) : '✅ **ยามเฝ้าระบบ (ทดสอบ):** ทุกส่วนทำงานปกติ — วันจริงที่ปกติ ยามจะไม่โพสต์อะไรค่ะ';
+  const res = await fetch(`https://discord.com/api/v10/channels/${env.DISCORD_CHANNEL_ID}/messages`, {
+    method: 'POST', headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content, allowed_mentions: { users: issues.length ? ids : [] } }),
+  }).catch(() => null);
+  return !!res?.ok;
+}
+
 async function watchdog(env: Env, opts: { post?: 'issues' | 'always' | 'never' } = {}): Promise<{ issues: string[]; posted: boolean; facts: unknown }> {
   const facts = await gatherFacts(env.DB, {
     p365Login: () => (env.P365_COOKIE ? sessionStatus(env as any) : Promise.resolve(null)),
@@ -286,17 +299,8 @@ async function watchdog(env: Env, opts: { post?: 'issues' | 'always' | 'never' }
   const issues = findIssues(facts);
   const mode = opts.post ?? 'issues';
   let posted = false;
-  if (mode !== 'never' && (issues.length || mode === 'always') && env.DISCORD_BOT_TOKEN && env.DISCORD_CHANNEL_ID) {
-    const ids = idList(env.DISCORD_APPROVER_IDS);
-    const mention = ids.map((id) => `<@${id}>`).join(' ');
-    const content = issues.length ? watchMessage(issues, mention) : '✅ **ยามเฝ้าระบบ (ทดสอบ):** ทุกส่วนทำงานปกติ — วันจริงที่ปกติ ยามจะไม่โพสต์อะไรค่ะ';
-    const res = await fetch(`https://discord.com/api/v10/channels/${env.DISCORD_CHANNEL_ID}/messages`, {
-      method: 'POST', headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content, allowed_mentions: { users: issues.length ? ids : [] } }),
-    });
-    posted = res.ok;
-  }
-  await audit(env.DB, 'watchdog', 'watchdog.run', 'system', { issues: issues.length, posted });
+  if (mode !== 'never' && (issues.length || mode === 'always')) posted = await postWatch(env, issues);
+  await audit(env.DB, 'watchdog', 'watchdog.run', 'system', { issues: issues.length, posted, text: issues.map((i) => i.slice(0, 200)) });
   return { issues, posted, facts };
 }
 
@@ -433,7 +437,14 @@ async function loadBrief(env: Env, opts: { photoOnly?: boolean } = {}) {
     const keep = async <T extends { code: string }>(l: T[]) => { const ok = await Promise.all(l.map((x) => has(x.code))); return l.filter((_, n) => ok[n]); };
     [explore, winners] = await Promise.all([keep(explore), keep(winners)]);
   }
-  const tasks = planTasks({ free: want, ...ti, winners, results: lessons?.images ?? [], explore, promos: new Map(products.map((p) => [lc(p.code), p.promo ?? ''] as [string, string]).filter(([, v]) => v)) });
+  const promos = new Map(products.map((p) => [lc(p.code), p.promo ?? ''] as [string, string]).filter(([, v]) => v));
+  let tasks = planTasks({ free: want, ...ti, winners, results: lessons?.images ?? [], explore, promos });
+  // The site's own pictures never run dry (Benz 2026-12-08 "ละแก้เลย"): every product with a photo already tried in
+  // every way → start the round again, as if nothing had been tried, so new pictures keep coming.
+  if (opts.photoOnly && !tasks.length && want > 0) {
+    tasks = planTasks({ free: want, ...ti, tried: new Map(), winners, results: lessons?.images ?? [], explore, promos });
+    if (tasks.length) await audit(env.DB, 'ai', 'studio.image.ai.restart', 'creative_candidates', { tasks: tasks.length, why: 'งานภาพหมด เริ่มรอบใหม่จากสินค้าที่มีรูป' });
+  }
   return { ...b, month: goal?.month ?? null, products: rows, tasks, lessons, task_labels: TASK_LABEL, variables: VARIABLES.map((v) => ({ key: v.key, label: v.label })), voice: await studio.customerVoice(env.DB).catch(() => '') };
 }
 
@@ -454,6 +465,15 @@ async function studioCron(env: Env, limit = 2): Promise<void> {
       check: (id) => studio.checkImage(env, id),
     })).catch(async (err) => { await audit(env.DB, 'ai', 'studio.image.ai.error', 'creative_candidates', { error: String(err?.message ?? err) }); return null; });
     if (made) await audit(env.DB, 'ai', 'studio.image.ai.made', String(made.id), made);
+    // Same-day alarm (Benz 2026-12-08): by the 15:15 run not one picture today → tag Benz and Max now, not tomorrow.
+    if ((new Date().getUTCHours() + 7) % 24 === 15 && (await imageAi.usedToday(env.DB).catch(() => 1)) === 0) {
+      const last = await env.DB.prepare(`SELECT action, detail FROM audit WHERE action IN ('studio.image.ai.error', 'studio.image.ai.none') AND at >= ? ORDER BY at DESC LIMIT 1`)
+        .bind(new Date(Date.now() - 8 * 3_600_000).toISOString()).first<{ action: string; detail: string }>().catch(() => null);
+      let why = 'ไม่รู้สาเหตุ: ดูหน้าตั้งค่า › ภาพ AI';
+      try { if (last) { const d = JSON.parse(last.detail); why = String(d.why ?? d.error ?? why).slice(0, 200); } } catch { /* keep */ }
+      const posted = await postWatch(env, [`🖼 วันนี้ถึงบ่ายสามแล้วระบบยังไม่ได้ทำภาพเลยสักภาพ (ขั้นต่ำวันละ 5) — ${why}`]);
+      await audit(env.DB, 'watchdog', 'watchdog.images', 'system', { posted, why });
+    }
   }
   await grokAds.aiJudgeImages(env, 3).catch((err) => console.error('image judge', err));
   const sets = await grokAds.autoSets(env, cfg.days, limit).catch(async (err) => { console.error('auto sets', err); await audit(env.DB, 'ai', 'studio.autosets.error', 'creative_sets', { error: String(err?.message ?? err) }); return []; });
