@@ -274,7 +274,7 @@ test('sales store of each order: TikTok / Shopee from the shipping name, store f
 });
 
 test('what we pay: ทุน H only (ราคาร้านค้า ignored), typed price fills/corrects it; out-of-stock pieces are not paid', async () => {
-  const { priceOf, withPrices, supplierTotals, missingGroup, paymentWorkbook } = await import('../web/src/purchase.ts');
+  const { priceOf, withPrices, supplierTotals, pricedShare, missingGroup, paymentWorkbook } = await import('../web/src/purchase.ts');
   const rows = [
     row({ tab: 'BB', sku: 'J41-BB-BL-34', code: 'J41-2', color: 'BL', size: '34', shop: 'แพลนเนท', cost: 150, shop_price: 145 }),
     row({ tab: 'BB', sku: 'J41-BB-BL-38', code: 'J41-2', color: 'BL', size: '38', shop: 'แพลนเนท', cost: 150 }),
@@ -299,6 +299,9 @@ test('what we pay: ทุน H only (ราคาร้านค้า ignored),
     ['PK', 2, 0, 2, 220, 0],
     ['เก็บตกแทน', 1, 0, 1, 150, 0],
   ]);
+  assert.equal(pricedShare(totals), 75, '6 of 8 received pieces have a cost');
+  assert.equal(pricedShare([{ ...totals[0], received: 1000, unpriced: 51 }]), 94, '94.9% is rounded down, never shown as 95%');
+  assert.equal(pricedShare([]), null);
   const files = await unzip(await paymentWorkbook([...groupLines(lines), pia], missing, '2026-10-15', 1));
   const wb = new TextDecoder().decode(files.get('xl/workbook.xml'));
   assert.deepEqual([...wb.matchAll(/<sheet name="([^"]+)"/g)].map((m) => m[1]), ['สรุปจ่ายร้าน', 'แพลนเนท', 'PK', 'เก็บตกแทน']);

@@ -861,6 +861,15 @@ export function supplierTotals(groups: PurchaseGroup[], missing: Map<string, num
   });
 }
 
+/** Share of received pieces that have a cost (so are in the amount owed), rounded down so 94.6% never reads 95%; null when nothing was received. Goal (Max 2026-12-08): ≥ 95%. */
+export const PRICED_GOAL = 95;
+export function pricedShare(totals: SupplierTotal[]): number | null {
+  const received = totals.reduce((n, t) => n + t.received, 0);
+  if (received <= 0) return null;
+  const unpriced = totals.reduce((n, t) => n + t.unpriced, 0);
+  return Math.floor(((received - unpriced) / received) * 100);
+}
+
 const money = (n: number) => Math.round(n * 100) / 100;
 
 /** Internal workbook: what to pay each supplier (summary), then each one's lines with price and amount. Not for suppliers. */
