@@ -1,7 +1,7 @@
 # Back office (catalog, order sheets, sales, profit)
 
 Standalone pages behind the main Cloudflare Access app (they call `/api`). Every page has the same link bar
-(`web/src/SiteNav.tsx`): แอด · แคตตาล็อก · สั่งของ · ยอดขาย · กำไร · สต็อก · งานค้าง · GoSell. A new page goes in that bar.
+(`web/src/SiteNav.tsx`), grouped by job since 2026-12-08: แอด (แอด, คลังคำตอบบอท) · สั่งของ (สั่งของ, งานค้าง, สต็อก, สั่งผลิต, GoSell) · สินค้า (แคตตาล็อก, ตัวแทน) · ตัวเลข (ยอดขาย, กำไร) · คอนเทนต์ (วัตถุดิบ, ห้องฝึก, ห้องจับคู่) · ทีม (สมองกลาง, ไอเดียเว็บ). Top row = groups, second row = the pages of the group you are in. A new page goes in the group whose job it serves.
 
 Pages and the one job each does:
 
