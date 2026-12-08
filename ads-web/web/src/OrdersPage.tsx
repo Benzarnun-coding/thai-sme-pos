@@ -13,7 +13,7 @@ import { SizeRulesCard } from './SizeRulesCard.tsx';
 import { num } from './fmt.ts';
 import { PACK_GROUP } from './ownerRoutes.ts';
 import {
-  applyMoves, moveKey, buildLines, dateFromFileName, optionParts, saleItems, orderColumns, orderText, paymentWorkbook, PRICE_SOURCE_LABEL, supplierTotals, pricedShare, PRICED_GOAL, withPrices, lineKey, MISSING_GROUP, missingGroup, dayMonth, groupLines, groupKindLabel, makeLookup, groupOf, type Lookup, missingOrderColumns, orderWorkbook, printAllJob, readOrderItems, storePdfName,
+  applyMoves, moveKey, buildLines, dateFromFileName, optionParts, saleItems, orderColumns, orderText, paymentWorkbook, PRICE_SOURCE_LABEL, supplierTotals, pricedShare, PRICED_GOAL, transferList, transferText, withPrices, lineKey, MISSING_GROUP, missingGroup, dayMonth, groupLines, groupKindLabel, makeLookup, groupOf, type Lookup, missingOrderColumns, orderWorkbook, printAllJob, readOrderItems, storePdfName,
   PK_GROUP, PK_SHORT_NOTE, PK_SHORT_SHOP, pkFallback, sizeRulesFromMeta,
   FB_ROUND, roundFile, roundLabel, FACEBOOK_STORE, GOSELL_GROUP, isFacebookExport, isPiaFbSku, MANUAL_STORE, readFacebookItems, suggestSkus, remapLines, STOCK_GROUP, stockPlacer, orderBlocks, pictureBlocks, sheetRows, thaiShortDate, wantsPictures, type OrderBlock, type OrderItem, type ProductInfo, type PurchaseGroup, type PurchaseLine,
 } from './purchase.ts';
@@ -632,6 +632,7 @@ export function OrdersApp() {
             totals={supplierTotals(pia ? [...groups, pia] : groups, missing)} onExport={exportPayments} busy={!!busy}
             payments={new Map(ledgerRows.filter((r) => r.upload_id === (viewing ? viewing.upload.id : `${date}#${round}`)).map((r) => [r.grp, r]))}
             onPay={canEdit ? recordPayment : null}
+            heading={viewing ? `${thaiShortDate(viewing.upload.date)} ${roundLabel(viewing.upload.round)}` : `${thaiShortDate(date)} ${roundLabel(round)}`}
           />
 
           {pia ? (
@@ -1071,8 +1072,8 @@ function PriceCell({ line: l, onSave }: { line: PurchaseLine; onSave: ((price: n
  * Our side only: what each supplier is owed for what it delivered (out-of-stock pieces not counted), gaps in costs,
  * and what was actually paid — amount, settled tick, note — with the difference.
  */
-function PaymentCard({ totals, onExport, busy, payments, onPay }: {
-  totals: ReturnType<typeof supplierTotals>; onExport: () => void; busy: boolean;
+function PaymentCard({ totals, onExport, busy, payments, onPay, heading }: {
+  totals: ReturnType<typeof supplierTotals>; onExport: () => void; busy: boolean; heading: string;
   payments: Map<string, LedgerRow>; onPay: ((grp: string, v: { paid: number | null; done: boolean; note: string }) => Promise<void>) | null;
 }) {
   const [open, setOpen] = useState(false);
@@ -1081,6 +1082,9 @@ function PaymentCard({ totals, onExport, busy, payments, onPay }: {
   const paidSum = totals.reduce((n, t) => n + (payments.get(t.name)?.paid ?? 0), 0);
   const settled = suppliers.filter((t) => payments.get(t.name)?.done).length;
   const share = pricedShare(suppliers);
+  const transfers = transferList(totals, (name) => !!payments.get(name)?.done);
+  const [copied, setCopied] = useState(false);
+  const copyTransfers = async () => { if (await copyText(transferText(transfers, heading))) { setCopied(true); setTimeout(() => setCopied(false), 2000); } };
   return (
     <section className="card table-card po-payments">
       <div className="table-card-head">
@@ -1095,6 +1099,18 @@ function PaymentCard({ totals, onExport, busy, payments, onPay }: {
         </button>
         <button className="small primary" onClick={onExport} disabled={busy}><Icon name="down" size={14} /> Excel สรุปจ่ายร้าน (ภายใน)</button>
       </div>
+      {transfers.length > 0 && (
+        <div className="po-transfers">
+          <b className="small">โอนร้าน</b>
+          {transfers.map((t) => (
+            <span key={t.name} className={`pill ${t.done ? 'on' : t.unpriced ? 'warn' : ''}`}
+              title={t.unpriced ? `ยังไม่มีทุน ${num(t.unpriced)} ชิ้น ยอดนี้ยังไม่ครบ ห้ามโอนตามยอดนี้ เติมทุนในช่อง "ทุน/ตัว" หรือหน้างานค้าง` : t.done ? 'ติ๊กจ่ายแล้ว' : 'ยอดครบ โอนตามนี้ได้'}>
+              {t.name} ฿{num(t.amount)}{t.unpriced ? ` · ยอดไม่ครบ (ขาดทุน ${num(t.unpriced)} ชิ้น)` : ''}{t.done ? ' · จ่ายแล้ว' : ''}
+            </span>
+          ))}
+          <button className="small" onClick={copyTransfers}>{copied ? 'คัดลอกแล้ว' : 'คัดลอกสรุปโอน'}</button>
+        </div>
+      )}
       {open && (
         <div className="table-wrap">
           <table className="data-table">

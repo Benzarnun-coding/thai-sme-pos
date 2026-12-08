@@ -870,6 +870,24 @@ export function pricedShare(totals: SupplierTotal[]): number | null {
   return Math.floor(((received - unpriced) / received) * 100);
 }
 
+/** What admins transfer to each shop for one round (Benz/Max 2026-12-08): shops we pay (suppliers + เก็บตกแทน) that delivered
+ * something. A shop with pieces still without a cost is flagged: its amount is too low, don't transfer by it. */
+export interface Transfer { name: string; amount: number; unpriced: number; done: boolean }
+export function transferList(totals: SupplierTotal[], done: (name: string) => boolean = () => false): Transfer[] {
+  return totals.filter((t) => (t.kind === 'supplier' || t.name === MISSING_GROUP) && t.received > 0)
+    .map((t) => ({ name: t.name, amount: t.amount, unpriced: t.unpriced, done: done(t.name) }));
+}
+/** Plain text for LINE: one line per shop, the total, and how many amounts are not complete yet. */
+export function transferText(list: Transfer[], heading: string): string {
+  const n = (v: number) => Math.round(v).toLocaleString('en-US');
+  const short = list.filter((t) => t.unpriced > 0).length;
+  return [
+    `สรุปโอนร้าน ${heading}`,
+    ...list.map((t) => `${t.name} ฿${n(t.amount)}${t.unpriced ? ` ⚠ ยังไม่มีทุน ${n(t.unpriced)} ชิ้น ยอดยังไม่ครบ ห้ามโอนตามยอดนี้` : ''}${t.done ? ' (จ่ายแล้ว)' : ''}`),
+    `รวม ฿${n(list.reduce((s, t) => s + t.amount, 0))}${short ? ` · ยอดยังไม่ครบ ${short} ร้าน` : ''}`,
+  ].join('\n');
+}
+
 const money = (n: number) => Math.round(n * 100) / 100;
 
 /** Internal workbook: what to pay each supplier (summary), then each one's lines with price and amount. Not for suppliers. */
