@@ -274,7 +274,7 @@ test('sales store of each order: TikTok / Shopee from the shipping name, store f
 });
 
 test('what we pay: ทุน H only (ราคาร้านค้า ignored), typed price fills/corrects it; out-of-stock pieces are not paid', async () => {
-  const { priceOf, withPrices, supplierTotals, pricedShare, transferList, transferText, missingGroup, paymentWorkbook } = await import('../web/src/purchase.ts');
+  const { priceOf, withPrices, supplierTotals, pricedShare, transferList, transferText, transfersFromLedger, missingGroup, paymentWorkbook } = await import('../web/src/purchase.ts');
   const rows = [
     row({ tab: 'BB', sku: 'J41-BB-BL-34', code: 'J41-2', color: 'BL', size: '34', shop: 'แพลนเนท', cost: 150, shop_price: 145 }),
     row({ tab: 'BB', sku: 'J41-BB-BL-38', code: 'J41-2', color: 'BL', size: '38', shop: 'แพลนเนท', cost: 150 }),
@@ -310,6 +310,12 @@ test('what we pay: ทุน H only (ราคาร้านค้า ignored),
     'เก็บตกแทน ฿150 (จ่ายแล้ว)',
     'รวม ฿600 · ยอดยังไม่ครบ 1 ร้าน',
   ].join('\n'));
+  assert.deepEqual(transfersFromLedger([
+    { grp: 'แพลนเนท', kind: 'supplier', due: 450, unpriced: 2, done: false },
+    { grp: 'PK', kind: 'warehouse', due: 220, unpriced: 0, done: false },
+    { grp: 'BLD', kind: 'supplier', due: 0, unpriced: 0, done: false },
+    { grp: 'เก็บตกแทน', kind: 'warehouse', due: 150, unpriced: 0, done: true },
+  ]), transfers, 'a saved round gives the same list: no warehouse, no shop that delivered nothing');
   const files = await unzip(await paymentWorkbook([...groupLines(lines), pia], missing, '2026-10-15', 1));
   const wb = new TextDecoder().decode(files.get('xl/workbook.xml'));
   assert.deepEqual([...wb.matchAll(/<sheet name="([^"]+)"/g)].map((m) => m[1]), ['สรุปจ่ายร้าน', 'แพลนเนท', 'PK', 'เก็บตกแทน']);

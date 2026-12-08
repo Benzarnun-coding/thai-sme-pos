@@ -13,7 +13,7 @@ import { SizeRulesCard } from './SizeRulesCard.tsx';
 import { num } from './fmt.ts';
 import { PACK_GROUP } from './ownerRoutes.ts';
 import {
-  applyMoves, moveKey, buildLines, dateFromFileName, optionParts, saleItems, orderColumns, orderText, paymentWorkbook, PRICE_SOURCE_LABEL, supplierTotals, pricedShare, PRICED_GOAL, transferList, transferText, withPrices, lineKey, MISSING_GROUP, missingGroup, dayMonth, groupLines, groupKindLabel, makeLookup, groupOf, type Lookup, missingOrderColumns, orderWorkbook, printAllJob, readOrderItems, storePdfName,
+  applyMoves, moveKey, buildLines, dateFromFileName, optionParts, saleItems, orderColumns, orderText, paymentWorkbook, PRICE_SOURCE_LABEL, supplierTotals, pricedShare, PRICED_GOAL, transferList, transferText, transfersFromLedger, withPrices, lineKey, MISSING_GROUP, missingGroup, dayMonth, groupLines, groupKindLabel, makeLookup, groupOf, type Lookup, missingOrderColumns, orderWorkbook, printAllJob, readOrderItems, storePdfName,
   PK_GROUP, PK_SHORT_NOTE, PK_SHORT_SHOP, pkFallback, sizeRulesFromMeta,
   FB_ROUND, roundFile, roundLabel, FACEBOOK_STORE, GOSELL_GROUP, isFacebookExport, isPiaFbSku, MANUAL_STORE, readFacebookItems, suggestSkus, remapLines, STOCK_GROUP, stockPlacer, orderBlocks, pictureBlocks, sheetRows, thaiShortDate, wantsPictures, type OrderBlock, type OrderItem, type ProductInfo, type PurchaseGroup, type PurchaseLine,
 } from './purchase.ts';
@@ -701,10 +701,13 @@ export function OrdersApp() {
                     <td className="small">{u.groups.filter((g) => g.kind !== 'review').sort((a, b) => b.pieces - a.pieces).map((g) => `${g.name} ${g.pieces}`).join(' · ')}</td>
                     <td className={`num ${u.review ? 'bad' : ''}`}>{num(u.review)}</td>
                     <td className={`num ${u.missing ? 'warn' : ''}`}>{num(u.missing ?? 0)}</td>
-                    <td className="small"><PaidStatus rows={ledgerRows.filter((r) => r.upload_id === u.id && (r.kind === 'supplier' || r.grp === MISSING_GROUP) && (r.due > 0 || r.unpriced > 0 || r.paid))} /></td>
+                    <td className="small">
+                      <PaidStatus rows={ledgerRows.filter((r) => r.upload_id === u.id && (r.kind === 'supplier' || r.grp === MISSING_GROUP) && (r.due > 0 || r.unpriced > 0 || r.paid))} />
+                      <CopyTransfers rows={ledgerRows.filter((r) => r.upload_id === u.id)} heading={`${thaiShortDate(u.date)} ${roundLabel(u.round)}`} />
+                    </td>
                     <td className="small muted">{u.saved_by.split('@')[0]}</td>
                     <td className="small">
-                      <button className="link small" onClick={() => openHistory(u)}>เปิด</button>
+                      <button className="small" onClick={() => openHistory(u)}>เปิด</button>
                       {(role === 'owner' || role === 'admin') && <> · <button className="link small danger" onClick={() => removeHistory(u)}>ลบ</button></>}
                     </td>
                   </tr>
@@ -1190,6 +1193,15 @@ function PaymentRow({ total: t, payment, onPay }: {
 }
 
 /** "ปิด 3/5" for a round in the history table: suppliers marked paid out of those owed something. */
+/** History table: copy a saved round's "สรุปโอนร้าน" text without opening the round (Benz 2026-12-08). */
+function CopyTransfers({ rows, heading }: { rows: LedgerRow[]; heading: string }) {
+  const [copied, setCopied] = useState(false);
+  const list = transfersFromLedger(rows);
+  if (!list.length) return null;
+  const copy = async () => { if (await copyText(transferText(list, heading))) { setCopied(true); setTimeout(() => setCopied(false), 2000); } };
+  return <div><button className="small" onClick={copy} title="คัดลอกยอดโอนแต่ละร้านของรอบนี้ ไปวางใน LINE">{copied ? 'คัดลอกแล้ว' : 'คัดลอกสรุปโอน'}</button></div>;
+}
+
 function PaidStatus({ rows }: { rows: LedgerRow[] }) {
   if (!rows.length) return <span className="muted">—</span>;
   const done = rows.filter((r) => r.done).length;

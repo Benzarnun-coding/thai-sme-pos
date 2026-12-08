@@ -877,6 +877,11 @@ export function transferList(totals: SupplierTotal[], done: (name: string) => bo
   return totals.filter((t) => (t.kind === 'supplier' || t.name === MISSING_GROUP) && t.received > 0)
     .map((t) => ({ name: t.name, amount: t.amount, unpriced: t.unpriced, done: done(t.name) }));
 }
+/** The same list from a saved round's payment ledger rows (history table: copy without opening the round). */
+export function transfersFromLedger(rows: { grp: string; kind: string; due: number; unpriced: number; done: boolean }[]): Transfer[] {
+  return rows.filter((r) => (r.kind === 'supplier' || r.grp === MISSING_GROUP) && (r.due > 0 || r.unpriced > 0))
+    .map((r) => ({ name: r.grp, amount: r.due, unpriced: r.unpriced, done: r.done }));
+}
 /** Plain text for LINE: one line per shop, the total, and how many amounts are not complete yet. */
 export function transferText(list: Transfer[], heading: string): string {
   const n = (v: number) => Math.round(v).toLocaleString('en-US');
