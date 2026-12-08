@@ -65,6 +65,10 @@ export function OrdersApp() {
   const [round, setRound] = useState(1);
   const [busy, setBusy] = useState('');
   const [open, setOpen] = useState<Set<string>>(new Set());
+  // v4 layout (Benz 2026-12-08: "the interface is too much"): a round shows one tab at a time; extras stay folded.
+  const [tab, setTab] = useState<'send' | 'miss' | 'pay'>('send');
+  const [extra, setExtra] = useState<'' | 'history' | 'search' | 'rules' | 'sources'>('');
+  const [missOpen, setMissOpen] = useState(false);
   const [printing, setPrinting] = useState<PurchaseGroup[] | null>(null);
   const [savedSig, setSavedSig] = useState('');
   const [pictures, setPictures] = useState<PurchaseGroup | null>(null);
@@ -238,6 +242,8 @@ export function OrdersApp() {
 
   // Unassigned products and ตรวจสอบ need a look; the rest stay folded.
   useEffect(() => { setOpen(new Set(groups.filter((g) => g.kind === 'unassigned' || g.kind === 'review').map((g) => g.name))); }, [data, viewing]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A new file starts at ส่งใบ; a round opened from the list starts at โอนเงิน (what people come back for).
+  useEffect(() => { setTab(viewing && !data ? 'pay' : 'send'); setMissOpen(false); }, [viewing?.upload.id, data?.file]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function nextRound(d: string) {
     return Math.max(0, ...history.filter((h) => h.date === d).map((h) => h.round)) + 1;
@@ -525,8 +531,8 @@ export function OrdersApp() {
         <div className="brand">
           <HomeLogo text="PO" />
           <div>
-            <h1>ใบสั่งสินค้า</h1>
-            <p className="muted small clip">{loading ? `กำลังโหลดแคตตาล็อก ${loading.of ? `${num(loading.done)} / ${num(loading.of)}` : '…'}` : `ไฟล์ Bigseller → ใบสั่งแยกตามร้านค้า / โกดัง · แคตตาล็อก ${num(rows.length)} SKU`}</p>
+            <h1>สั่งของ</h1>
+            {loading && <p className="muted small clip">กำลังโหลดแคตตาล็อก {loading.of ? `${num(loading.done)} / ${num(loading.of)}` : '…'}</p>}
           </div>
         </div>
       </header>
@@ -534,200 +540,231 @@ export function OrdersApp() {
       {error && <div className="card bad">{error}</div>}
       {ready && !meta?.tabs.length && <div className="card">ยังไม่มีข้อมูลแคตตาล็อก · เปิด <a href="/catalog">แคตตาล็อก</a> แล้วกด "ดึงจากชีต" ก่อน</div>}
 
-      <section className="card">
-        <div className="table-card-head" style={{ padding: 0 }}>
-          <div>
-            <h2>{viewing ? `ใบสั่งย้อนหลัง ${thaiShortDate(viewing.upload.date)} ${roundLabel(viewing.upload.round)}` : 'ไฟล์ออเดอร์ (Bigseller / Facebook)'}</h2>
-            <p className="muted small">
-              {viewing ? `บันทึกโดย ${viewing.upload.saved_by.split('@')[0]} · ไฟล์ ${viewing.upload.file || '—'}`
-                : data ? `${data.file} · อ่านในเบราว์เซอร์นี้ เก็บ SKU จำนวน และเลขคำสั่งซื้อ (ไม่เก็บเลขพัสดุ)` : 'Export "Order-SKU-inprocess" (.xlsx หรือ .csv) จาก Bigseller แล้วอัปโหลดที่นี่ วันละรอบหรือหลายรอบ · ออเดอร์ Facebook (ไฟล์ export ของ Page365) และรายการที่พิมพ์เองเพิ่มได้ด้านล่าง'}
-            </p>
-          </div>
-          <label className={`button ${busy || !ready ? 'disabled' : 'primary'}`}>
-            <Icon name="up" size={14} /> {busy || (shown ? 'เลือกไฟล์ใหม่' : 'เลือกไฟล์ Bigseller')}
+      {!shown && (
+        <div
+          className="po-home"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f && ready) onFile(f); }}
+        >
+          <label className={`button primary po-upload ${busy || !ready ? 'disabled' : ''}`}>
+            <Icon name="up" size={16} /> {busy || 'อัปโหลดไฟล์ Bigseller'}
             <input type="file" accept=".xlsx,.csv,.tsv,.txt" hidden disabled={!!busy || !ready} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onFile(f); }} />
           </label>
+          <p className="small muted center">หรือลากไฟล์ "Order-SKU-inprocess" มาวาง · <button className="link small inline" onClick={() => setExtra(extra === 'sources' ? '' : 'sources')}>ไฟล์ Facebook / พิมพ์เอง</button></p>
+          {extra === 'sources' && (
+            <Sources
+              bigseller={null} fb={null} manual={manual} rows={allRows} busy={!!busy || !ready}
+              onFile={onFile} onRemoveFb={() => setFb(null)} onAdd={addManual}
+              onRemoveManual={(i) => setManual((m) => m.filter((_, j) => j !== i))}
+            />
+          )}
+          {history.length > 0 && (
+            <>
+              <div className="po-label">รอบล่าสุด</div>
+              <div className="card po-list">
+                {history.slice(0, 6).map((u) => <RecentRound key={u.id} upload={u} rows={ledgerRows.filter((r) => r.upload_id === u.id)} onOpen={() => openHistory(u)} />)}
+              </div>
+            </>
+          )}
         </div>
-        {/* Always there (before any file too): Facebook orders and typed lines can start a round on their own. */}
-        {!viewing && (
-          <Sources
-            bigseller={data?.items.length ? { file: data.file, pieces: data.items.reduce((t, i) => t + i.qty, 0) } : null}
-            fb={fb ? { file: fb.file, orders: new Set(fb.items.map((i) => i.order)).size, pieces: fb.items.reduce((t, i) => t + i.qty, 0) } : null}
-            manual={manual} rows={allRows} busy={!!busy || !ready}
-            onFile={onFile} onRemoveFb={() => setFb(null)}
-            onAdd={addManual}
-            onRemoveManual={(i) => setManual((m) => m.filter((_, j) => j !== i))}
-          />
-        )}
-        {!shown && (
-          <div
-            className="po-drop"
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f && ready) onFile(f); }}
-          >
-            ลากไฟล์มาวางที่นี่
-            <ul className="notes muted small">
-              <li>โกดังที่มีร้านค้าในชีต (BB …) แยกใบตามคอลัมน์ ร้านค้า · โกดังอื่น (PK, CM, CN …) ใบละโกดัง</li>
-              <li>เปลี่ยนร้านที่สั่งของรุ่นไหนก็ได้ในหน้านี้ (เช่น PK 501/1 → J.BIG) ระบบจำไว้ใช้วันต่อไป · เฉพาะบางไซส์ตั้งที่ "ร้านตามไซส์"</li>
-              <li>SKU ที่ไม่มีในแคตตาล็อกไปอยู่ "ตรวจสอบ" พร้อมปุ่มเพิ่ม SKU</li>
-              <li>กฎร้านจัดให้ตอนอัปโหลด ก่อนร้านในชีต: รุ่น 101 → CM · 501 ไซส์ 38-44, L68 และ BB ที่ไม่มีร้าน → J.BIG · เครื่องประดับ → แพคของPK · 200 ไซส์ 28-36 → PK (สต็อก PK ไม่พอไป {PK_SHORT_SHOP})</li>
-            </ul>
-          </div>
-        )}
-        {shown && (
-          <div className="po-meta">
-            <label>วันที่<input type="date" value={date} disabled={!!viewing} onChange={(e) => { setDate(e.target.value); if (!viewing) setRound(nextRound(e.target.value)); }} /></label>
-            <label>รอบ<select value={round} disabled={!!viewing} onChange={(e) => setRound(Number(e.target.value))}>{[...new Set([1, 2, 3, 4, 5, 6, ...history.filter((h) => h.date === date && h.round > 6).map((h) => h.round), round].filter((r) => r !== FB_ROUND))].sort((a, b) => a - b).concat(FB_ROUND).map((r) => <option key={r} value={r}>{roundLabel(r)}{history.some((h) => h.date === date && h.round === r) ? ' (มีแล้ว)' : ''}</option>)}</select></label>
-            {viewing && <button className="ghost small" onClick={() => setViewing(null)}>ปิดใบย้อนหลัง</button>}
-            {viewing && viewing.lines.length > 0 && viewing.lines.every((l) => !l.orders?.length) && (
-              <span className="warn small">รอบนี้บันทึกก่อนระบบเก็บเลขคำสั่งซื้อ · อัปโหลดไฟล์เดิม{viewing.upload.file ? ` (${viewing.upload.file})` : ''} อีกครั้ง แล้วกดดาวน์โหลด/พิมพ์ จะเติมเลขให้รอบนี้ (ติ๊กของไม่มียังอยู่)</span>
-            )}
-            {!viewing && history.some((h) => h.date === date && h.round === round) && <span className="warn small">วันที่และรอบนี้มีใบสั่งแล้ว · ดาวน์โหลด/พิมพ์จะบันทึกทับ</span>}
-          </div>
-        )}
-      </section>
-
-      {ready && (
-        <SizeRulesCard rows={allRows} saved={meta?.supplier_sizes ?? []} suppliers={supplierMap} targets={supplierNames} canEdit={canEdit} onSave={saveSizeRules} />
       )}
-
-      <OrderSearch
-        lines={shown ? lines : []} history={history} currentId={viewing ? viewing.upload.id : `${date}#${round}`}
-        onGo={(hits) => {
-          setFound(new Set(hits.map((l) => `${l.group}\u0000${l.sku}`)));
-          setOpen((o) => new Set([...o, ...hits.map((l) => l.group)]));
-          setTimeout(() => document.getElementById(rowId(hits[0].group, hits[0].sku))?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
-        }}
-        onOpenRound={(u) => openHistory(u)}
-      />
 
       {shown && (
         <>
-          <div className="kpis po-kpis">
-            <div className="kpi"><span>ชิ้นทั้งหมด</span><b>{num(pieces)}</b>{data && <small>{num(new Set(allItems.map((i) => i.order).filter(Boolean)).size)} ออเดอร์</small>}</div>
-            <div className="kpi"><span>ร้านค้า</span><b>{num(groups.filter((g) => g.kind === 'supplier').length)}</b></div>
-            <div className="kpi"><span>โกดัง</span><b>{num(groups.filter((g) => g.kind === 'warehouse').length)}</b></div>
-            <div className="kpi"><span>ต้องตรวจสอบ</span><b className={review || groups.some((g) => g.kind === 'unassigned') ? 'bad' : 'good'}>{num((review?.pieces ?? 0) + groups.filter((g) => g.kind === 'unassigned').reduce((n, g) => n + g.pieces, 0))}</b><small>ไม่มี SKU / ยังไม่ระบุร้าน · <a href="/catalog/todo">งานค้างทั้งหมด</a></small></div>
-          </div>
-
-          {gosellShort.length > 0 && (
-            <div className="card warn-card small">
-              <b>สต็อก GoSell ไม่พอสำหรับออเดอร์ Facebook</b> · {gosellShort.map((x) => `${x.name} ${num(x.n)} ตัว`).join(' · ')} → อยู่ใบเดิม · <a href="/catalog/stock?gosell=1">ดูสต็อก</a>
-            </div>
-          )}
-          {stockShort.length > 0 && (
-            <div className="card warn-card small">
-              <b>สต็อก{STOCK_GROUP}ไม่พอ</b> · {stockShort.map((x) => `${x.name} ${num(x.n)} ตัว`).join(' · ')} → อยู่ใบเดิม (ไม่ตัดสต็อก) · ย้ายไป {STOCK_GROUP} เองได้ถ้ามีของจริง · <a href="/catalog/stock">ดูสต็อก</a>
-            </div>
-          )}
-          {pkShort.length > 0 && (
-            <div className="card warn-card small">
-              <b>สต็อก PK ไม่พอ</b> · {pkShort.map((x) => `${x.name} ${num(x.n)} ตัว`).join(' · ')} → ส่วนที่ขาดไปใบ {PK_SHORT_SHOP} (ส่วนที่มีในโกดังอยู่ใบ PK) · <a href="/catalog/stock?pk=1">ดูสต็อก</a>
-            </div>
-          )}
-
-          <section className="card po-actions">
+          <div className="po-round-head">
+            <button className="ghost po-back" aria-label="กลับไปเลือกรอบ" onClick={async () => {
+              if (viewing) { setViewing(null); return; }
+              if (await confirm({ title: 'ปิดไฟล์นี้?', body: <p>{savedSig ? 'รอบนี้บันทึกแล้ว เปิดใหม่ได้จากรอบล่าสุด' : 'ยังไม่ได้บันทึก (บันทึกเมื่อกดดาวน์โหลด/พิมพ์/ติ๊ก) · ต้องอัปโหลดไฟล์ใหม่ถ้าจะทำต่อ'}</p>, confirmLabel: 'ปิด' })) { setData(null); setFb(null); setManual([]); }
+            }}>←</button>
             <div>
-              <h2>ใบสั่ง · ส่งร้าน</h2>
-              <p className="muted small">ไม่มีทุน/ยอดเงิน · Excel = ชีตสรุป + ชีตละร้าน · พิมพ์ทุกร้าน = หน้าละร้านในงานพิมพ์เดียว (เลือก "บันทึกเป็น PDF") · PDF แยกร้าน = ไฟล์ละร้านใน ZIP เช่น ส.ประสาน 2-12 รอบ3{!viewing && canEdit ? ' · บันทึกประวัติและตัดสต็อกครั้งเดียวต่อรอบ รอบเดิมทับของเดิม' : ''}</p>
-              <p className="muted small">จัดร้านตามกฎใน ownerRoutes.ts ก่อนร้านในชีต: 101→CM · 501 ไซส์ 38-44, L68, BB ที่ไม่มีร้าน→J.BIG · เครื่องประดับ→แพคของPK · 200 ไซส์ 28-36→PK · ย้ายแถวทับได้เฉพาะรอบนี้ · จำไว้ทุกวันและกฎตามไซส์ยังชนะกฎนี้</p>
+              <h2>{thaiShortDate(date)} {roundLabel(round)}</h2>
+              <p className="muted small">{num(pieces)} ชิ้น · {viewing ? `บันทึกโดย ${viewing.upload.saved_by.split('@')[0]}` : data?.file}</p>
             </div>
-            <div className="row-actions">
-              <CopyOrdersButton orders={orderNumbersOf(lines)} label="คัดลอกเลขคำสั่งซื้อทั้งหมด" />
-              <button onClick={() => print()} disabled={!!busy || !groups.some((g) => g.kind !== 'review')}><Icon name="down" size={14} /> พิมพ์ทุกร้าน</button>
-              <button onClick={() => downloadStoreZip()} disabled={!!busy || !groups.some((g) => g.kind !== 'review')}>PDF แยกร้าน (ZIP)</button>
-              <button className="primary" onClick={() => exportExcel()} disabled={!!busy}><Icon name="down" size={14} /> Excel ทุกใบ</button>
+          </div>
+          {!viewing && (
+            <div className="po-meta">
+              <label>วันที่<input type="date" value={date} onChange={(e) => { setDate(e.target.value); setRound(nextRound(e.target.value)); }} /></label>
+              <label>รอบ<select value={round} onChange={(e) => setRound(Number(e.target.value))}>{[...new Set([1, 2, 3, 4, 5, 6, ...history.filter((h) => h.date === date && h.round > 6).map((h) => h.round), round].filter((r) => r !== FB_ROUND))].sort((a, b) => a - b).concat(FB_ROUND).map((r) => <option key={r} value={r}>{roundLabel(r)}{history.some((h) => h.date === date && h.round === r) ? ' (มีแล้ว)' : ''}</option>)}</select></label>
+              {history.some((h) => h.date === date && h.round === round) && <span className="warn small">รอบนี้มีแล้ว · บันทึกจะทับ</span>}
             </div>
-          </section>
-
-          <PaymentCard
-            totals={supplierTotals(pia ? [...groups, pia] : groups, missing)} onExport={exportPayments} busy={!!busy}
-            payments={new Map(ledgerRows.filter((r) => r.upload_id === (viewing ? viewing.upload.id : `${date}#${round}`)).map((r) => [r.grp, r]))}
-            onPay={canEdit ? recordPayment : null}
-            heading={viewing ? `${thaiShortDate(viewing.upload.date)} ${roundLabel(viewing.upload.round)}` : `${thaiShortDate(date)} ${roundLabel(round)}`}
-          />
-
-          {pia ? (
-            <section className="card table-card po-group pia">
-              <div className="table-card-head">
-                <div>
-                  <h2>ของไม่มี → ไฟล์{MISSING_GROUP} <span className="muted small">{num(pia.pieces)} ชิ้น · {num(pia.lines.length)} รายการ</span></h2>
-                  <p className="muted small">รวมทุกรายการที่ติ๊ก "ของไม่มี" ในรอบนี้ ไปสั่งข้างนอก · ชื่อสินค้าใช้รหัส + สีของเราเอง (ไม่ใช่รหัสร้านเดิม)</p>
-                </div>
-                <div className="row-actions">
-                  <button className="small" onClick={() => setPictures(pia)} disabled={!!busy}>รูปภาพ</button>
-                  <button className="small" onClick={() => print(pia)} disabled={!!busy}>พิมพ์</button>
-                  <button className="small primary" onClick={() => exportExcel(pia)} disabled={!!busy}><Icon name="down" size={14} /> Excel {MISSING_GROUP}</button>
-                </div>
-              </div>
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead><tr><th>รหัสสินค้า</th><th>ไซส์</th><th className="num">ไม่มี</th><th>ร้านเดิม</th><th>SKU</th><th>เลขคำสั่งซื้อ</th>{canEdit && <th />}</tr></thead>
-                  <tbody>
-                    {pia.lines.map((l) => (
-                      <tr key={`${l.note}|${l.sku}`}>
-                        <td><b>{l.label}</b></td><td>{l.size || '—'}</td><td className="num"><b>{num(l.qty)}</b></td>
-                        <td className="small">{l.note.replace(/^ไม่มีที่ /, '')}</td><td className="small"><code>{l.sku}</code></td>
-                        <td className="small"><OrderNumbers orders={l.orders} stores={l.stores} tracks={l.tracks} /></td>
-                        {canEdit && <td><button className="link small" onClick={() => { const orig = lines.find((x) => x.sku === l.sku && `ไม่มีที่ ${x.group}` === l.note); if (orig) setLineMissing(orig, 0); }}>เอาออก</button></td>}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          ) : (
-            <p className="muted small po-hint" style={{ padding: 0 }}>ร้านแจ้งว่าของไม่มี? เปิดรอบนั้น (ตารางใบสั่งย้อนหลังด้านล่าง) แล้วติ๊กช่อง "ของไม่มี" ท้ายรายการ · รายการที่ติ๊กจะรวมเป็นไฟล์{MISSING_GROUP}ให้ดาวน์โหลด</p>
+          )}
+          {viewing && viewing.lines.length > 0 && viewing.lines.every((l) => !l.orders?.length) && (
+            <p className="warn small">รอบนี้บันทึกก่อนระบบเก็บเลขคำสั่งซื้อ · อัปโหลดไฟล์เดิม{viewing.upload.file ? ` (${viewing.upload.file})` : ''} อีกครั้งเพื่อเติมเลข</p>
           )}
 
-          {groups.map((g) => (
-            <GroupCard
-              key={`${viewing?.upload.id ?? `${data?.file ?? ''}|${date}#${round}`}|${g.name}`} group={g} open={open.has(g.name)} onToggle={() => toggle(g.name)} found={found}
-              missing={missing} onMissing={canEdit ? setLineMissing : null} onPrice={canEdit ? setPrice : null}
-              onLabel={(l) => (l.tab && !l.sku.startsWith('?') ? (canEdit ? setLabel : null) : (!viewing || canEdit ? setLabel : null))}
-              canRemember={canEdit} movable={!viewing || canEdit} targets={targets} onMove={moveLine}
-              matchRows={allRows} onMatched={canEdit ? (a) => setMeta((m) => (m ? { ...m, aliases: [a, ...m.aliases.filter((x) => x.alias !== a.alias)] } : m)) : null}
-              ours={ours} onReplace={canEdit ? replaceSku : null} onUnmerge={canEdit ? unmerge : null}
-              onSupplier={setSupplier} onHand={(sku, tab) => onHandOf(g.name, sku, tab)} onExcel={() => exportExcel(g)} onPrint={() => print(g)} busy={!!busy}
-              onPictures={() => { save(); setPictures(g); }}
-              shopRows={allRows} lookup={lookup} onAddHere={viewing ? null : addManual}
-            />
-          ))}
+          {(() => {
+            const totals = supplierTotals(pia ? [...groups, pia] : groups, missing);
+            const roundId = viewing ? viewing.upload.id : `${date}#${round}`;
+            const payments = new Map(ledgerRows.filter((r) => r.upload_id === roundId).map((r) => [r.grp, r]));
+            const transfers = transferList(totals, (name) => !!payments.get(name)?.done);
+            const sheets = groups.filter((g) => g.kind !== 'review').length;
+            return (
+              <>
+                <div className="po-tabs" role="tablist">
+                  <button role="tab" aria-selected={tab === 'send'} className={tab === 'send' ? 'on' : ''} onClick={() => setTab('send')}><b>ส่งใบ</b>{num(sheets)} ใบ{review ? <span className="bad"> · ตรวจ {num(review.pieces)}</span> : null}</button>
+                  <button role="tab" aria-selected={tab === 'miss'} className={tab === 'miss' ? 'on' : ''} onClick={() => setTab('miss')}><b>ของไม่มี</b>{num(pia?.pieces ?? 0)} ชิ้น</button>
+                  <button role="tab" aria-selected={tab === 'pay'} className={tab === 'pay' ? 'on' : ''} onClick={() => setTab('pay')}><b>โอนเงิน</b>฿{num(transfers.reduce((n, t) => n + t.amount, 0))}</button>
+                </div>
+
+                {tab === 'send' && (
+                  <>
+                    {gosellShort.length > 0 && <div className="banner">สต็อก GoSell ไม่พอสำหรับออเดอร์ Facebook · {gosellShort.map((x) => `${x.name} ${num(x.n)} ตัว`).join(' · ')} → อยู่ใบเดิม · <a href="/catalog/stock?gosell=1">ดูสต็อก</a></div>}
+                    {stockShort.length > 0 && <div className="banner">สต็อก{STOCK_GROUP}ไม่พอ · {stockShort.map((x) => `${x.name} ${num(x.n)} ตัว`).join(' · ')} → อยู่ใบเดิม · <a href="/catalog/stock">ดูสต็อก</a></div>}
+                    {pkShort.length > 0 && <div className="banner">สต็อก PK ไม่พอ · {pkShort.map((x) => `${x.name} ${num(x.n)} ตัว`).join(' · ')} → ส่วนที่ขาดไปใบ {PK_SHORT_SHOP} · <a href="/catalog/stock?pk=1">ดูสต็อก</a></div>}
+                    {groups.map((g) => (
+                      <GroupCard
+                        key={`${viewing?.upload.id ?? `${data?.file ?? ''}|${date}#${round}`}|${g.name}`} group={g} open={open.has(g.name)} onToggle={() => toggle(g.name)} found={found}
+                        missing={missing} onMissing={canEdit ? setLineMissing : null} onPrice={canEdit ? setPrice : null}
+                        onLabel={(l) => (l.tab && !l.sku.startsWith('?') ? (canEdit ? setLabel : null) : (!viewing || canEdit ? setLabel : null))}
+                        canRemember={canEdit} movable={!viewing || canEdit} targets={targets} onMove={moveLine}
+                        matchRows={allRows} onMatched={canEdit ? (a) => setMeta((m) => (m ? { ...m, aliases: [a, ...m.aliases.filter((x) => x.alias !== a.alias)] } : m)) : null}
+                        ours={ours} onReplace={canEdit ? replaceSku : null} onUnmerge={canEdit ? unmerge : null}
+                        onSupplier={setSupplier} onHand={(sku, tab) => onHandOf(g.name, sku, tab)} onExcel={() => exportExcel(g)} onPrint={() => print(g)} busy={!!busy}
+                        onPictures={() => { save(); setPictures(g); }}
+                        shopRows={allRows} lookup={lookup} onAddHere={viewing ? null : addManual}
+                      />
+                    ))}
+                    <div className="po-foot">
+                      <button className="primary wide" onClick={() => exportExcel()} disabled={!!busy}><Icon name="down" size={14} /> ดาวน์โหลดทุกใบ (Excel)</button>
+                      <p className="small muted center">
+                        <button className="link small inline" onClick={() => print()} disabled={!!busy || !sheets}>พิมพ์ทุกร้าน</button> ·{' '}
+                        <button className="link small inline" onClick={() => downloadStoreZip()} disabled={!!busy || !sheets}>PDF แยกร้าน</button> ·{' '}
+                        <CopyOrdersButton orders={orderNumbersOf(lines)} label="คัดลอกเลขคำสั่งซื้อ" link />
+                        {!viewing && <> · <button className="link small inline" onClick={() => setExtra(extra === 'sources' ? '' : 'sources')}>เพิ่มไฟล์ Facebook / พิมพ์เอง</button></>}
+                      </p>
+                      <p className="small muted center">ใบที่ส่งร้านไม่มีราคา · กดที่ใบเพื่อติ๊กของไม่มี ย้ายร้าน หรือใส่ทุน</p>
+                    </div>
+                    {!viewing && extra === 'sources' && (
+                      <Sources
+                        bigseller={data?.items.length ? { file: data.file, pieces: data.items.reduce((t, i) => t + i.qty, 0) } : null}
+                        fb={fb ? { file: fb.file, orders: new Set(fb.items.map((i) => i.order)).size, pieces: fb.items.reduce((t, i) => t + i.qty, 0) } : null}
+                        manual={manual} rows={allRows} busy={!!busy || !ready}
+                        onFile={onFile} onRemoveFb={() => setFb(null)} onAdd={addManual}
+                        onRemoveManual={(i) => setManual((m) => m.filter((_, j) => j !== i))}
+                      />
+                    )}
+                  </>
+                )}
+
+                {tab === 'miss' && (
+                  <div className="card po-list">
+                    {groups.map((g) => ({ g, n: g.lines.reduce((t, l) => t + Math.min(l.qty, missing.get(lineKey(l)) ?? 0), 0) })).filter((x) => x.n > 0).map(({ g, n }) => (
+                      <button key={g.name} className="po-item" onClick={() => { setTab('send'); setOpen((o) => new Set([...o, g.name])); }}>
+                        <b>{g.name}</b><span>{num(n)} ชิ้น <span className="muted">›</span></span>
+                      </button>
+                    ))}
+                    {pia ? (
+                      <div className="po-foot">
+                        <button className="primary wide" onClick={() => exportExcel(pia)} disabled={!!busy}><Icon name="down" size={14} /> ดาวน์โหลดไฟล์{MISSING_GROUP}</button>
+                        <p className="small muted center">
+                          <button className="link small inline" onClick={() => print(pia)} disabled={!!busy}>พิมพ์</button> ·{' '}
+                          <button className="link small inline" onClick={() => setPictures(pia)} disabled={!!busy}>รูปภาพ</button> ·{' '}
+                          <button className="link small inline" onClick={() => setMissOpen(!missOpen)}>{missOpen ? 'ซ่อนรายการ' : 'ดูรายการ'}</button>
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="small muted po-pad">ยังไม่มี · ร้านแจ้งว่าของไม่มี: ไปแท็บส่งใบ กดที่ใบร้านนั้น แล้วติ๊กช่อง "ของไม่มี"</p>
+                    )}
+                    {pia && missOpen && (
+                      <div className="table-wrap">
+                        <table className="data-table">
+                          <thead><tr><th>รหัสสินค้า</th><th>ไซส์</th><th className="num">ไม่มี</th><th>ร้านเดิม</th><th>เลขคำสั่งซื้อ</th>{canEdit && <th />}</tr></thead>
+                          <tbody>
+                            {pia.lines.map((l) => (
+                              <tr key={`${l.note}|${l.sku}`}>
+                                <td><b>{l.label}</b></td><td>{l.size || '—'}</td><td className="num"><b>{num(l.qty)}</b></td>
+                                <td className="small">{l.note.replace(/^ไม่มีที่ /, '')}</td>
+                                <td className="small"><OrderNumbers orders={l.orders} stores={l.stores} tracks={l.tracks} /></td>
+                                {canEdit && <td><button className="link small" onClick={() => { const orig = lines.find((x) => x.sku === l.sku && `ไม่มีที่ ${x.group}` === l.note); if (orig) setLineMissing(orig, 0); }}>เอาออก</button></td>}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {tab === 'pay' && (
+                  <PayTab
+                    transfers={transfers} totals={totals} payments={payments} busy={!!busy}
+                    heading={`${thaiShortDate(date)} ${roundLabel(round)}`}
+                    onPay={canEdit ? recordPayment : null} onExport={exportPayments}
+                    onOpenShop={(name) => {
+                      if (name === MISSING_GROUP) { setTab('miss'); setMissOpen(true); return; }
+                      setTab('send'); setOpen((o) => new Set([...o, name]));
+                    }}
+                  />
+                )}
+              </>
+            );
+          })()}
         </>
       )}
 
-      {ledgerRows.length > 0 && <LedgerCard rows={ledgerRows} history={history} onOpen={openHistory} />}
+      <p className="small muted center po-more">
+        {history.length > 0 && <><button className="link small inline" onClick={() => setExtra(extra === 'history' ? '' : 'history')}>รอบเก่า / ค้างจ่าย</button> · </>}
+        <button className="link small inline" onClick={() => setExtra(extra === 'search' ? '' : 'search')}>หาเลขคำสั่งซื้อ</button> ·{' '}
+        <button className="link small inline" onClick={() => setExtra(extra === 'rules' ? '' : 'rules')}>ตั้งค่าร้าน</button>
+      </p>
 
-      {history.length > 0 && (
-        <section className="card table-card">
-          <div className="table-card-head"><h2>ใบสั่งย้อนหลัง</h2></div>
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead><tr><th>วันที่</th><th>รอบ</th><th className="num">ชิ้น</th><th>ร้าน / โกดัง</th><th className="num">ตรวจสอบ</th><th className="num">ของไม่มี</th><th>จ่ายร้าน</th><th>บันทึกโดย</th><th /></tr></thead>
-              <tbody>
-                {history.map((u) => (
-                  <tr key={u.id} className={viewing?.upload.id === u.id ? 'selected' : ''}>
-                    <td>{thaiShortDate(u.date)}</td>
-                    <td>{u.round === FB_ROUND ? 'Facebook' : u.round}</td>
-                    <td className="num">{num(u.pieces)}</td>
-                    <td className="small">{u.groups.filter((g) => g.kind !== 'review').sort((a, b) => b.pieces - a.pieces).map((g) => `${g.name} ${g.pieces}`).join(' · ')}</td>
-                    <td className={`num ${u.review ? 'bad' : ''}`}>{num(u.review)}</td>
-                    <td className={`num ${u.missing ? 'warn' : ''}`}>{num(u.missing ?? 0)}</td>
-                    <td className="small">
-                      <PaidStatus rows={ledgerRows.filter((r) => r.upload_id === u.id && (r.kind === 'supplier' || r.grp === MISSING_GROUP) && (r.due > 0 || r.unpriced > 0 || r.paid))} />
-                      <CopyTransfers rows={ledgerRows.filter((r) => r.upload_id === u.id)} heading={`${thaiShortDate(u.date)} ${roundLabel(u.round)}`} />
-                    </td>
-                    <td className="small muted">{u.saved_by.split('@')[0]}</td>
-                    <td className="small">
-                      <button className="small" onClick={() => openHistory(u)}>เปิด</button>
-                      {(role === 'owner' || role === 'admin') && <> · <button className="link small danger" onClick={() => removeHistory(u)}>ลบ</button></>}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+      {extra === 'search' && (
+        <OrderSearch
+          lines={shown ? lines : []} history={history} currentId={viewing ? viewing.upload.id : `${date}#${round}`}
+          onGo={(hits) => {
+            setTab('send');
+            setFound(new Set(hits.map((l) => `${l.group}\u0000${l.sku}`)));
+            setOpen((o) => new Set([...o, ...hits.map((l) => l.group)]));
+            setTimeout(() => document.getElementById(rowId(hits[0].group, hits[0].sku))?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
+          }}
+          onOpenRound={(u) => openHistory(u)}
+        />
+      )}
+
+      {extra === 'rules' && ready && (
+        <>
+          <ul className="notes muted small">
+            <li>โกดังที่มีร้านค้าในชีต (BB …) แยกใบตามคอลัมน์ ร้านค้า · โกดังอื่น (PK, CM, CN …) ใบละโกดัง</li>
+            <li>กฎร้านจัดให้ตอนอัปโหลด ก่อนร้านในชีต: รุ่น 101 → CM · 501 ไซส์ 38-44, L68 และ BB ที่ไม่มีร้าน → J.BIG · เครื่องประดับ → แพคของPK · 200 ไซส์ 28-36 → PK (สต็อก PK ไม่พอไป {PK_SHORT_SHOP})</li>
+            <li>เปลี่ยนร้านของรุ่นไหนก็ได้ในใบ ระบบจำไว้ใช้วันต่อไป · เฉพาะบางไซส์ตั้งด้านล่าง · SKU ที่ไม่มีในแคตตาล็อกไปอยู่ "ตรวจสอบ"</li>
+          </ul>
+          <SizeRulesCard rows={allRows} saved={meta?.supplier_sizes ?? []} suppliers={supplierMap} targets={supplierNames} canEdit={canEdit} onSave={saveSizeRules} />
+        </>
+      )}
+
+      {extra === 'history' && (
+        <>
+          {ledgerRows.length > 0 && <LedgerCard rows={ledgerRows} history={history} onOpen={openHistory} />}
+          <section className="card table-card">
+            <div className="table-card-head"><h2>ใบสั่งย้อนหลัง</h2></div>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead><tr><th>วันที่</th><th>รอบ</th><th className="num">ชิ้น</th><th>ร้าน / โกดัง</th><th className="num">ตรวจสอบ</th><th className="num">ของไม่มี</th><th>จ่ายร้าน</th><th>บันทึกโดย</th><th /></tr></thead>
+                <tbody>
+                  {history.map((u) => (
+                    <tr key={u.id} className={viewing?.upload.id === u.id ? 'selected' : ''}>
+                      <td>{thaiShortDate(u.date)}</td>
+                      <td>{u.round === FB_ROUND ? 'Facebook' : u.round}</td>
+                      <td className="num">{num(u.pieces)}</td>
+                      <td className="small">{u.groups.filter((g) => g.kind !== 'review').sort((a, b) => b.pieces - a.pieces).map((g) => `${g.name} ${g.pieces}`).join(' · ')}</td>
+                      <td className={`num ${u.review ? 'bad' : ''}`}>{num(u.review)}</td>
+                      <td className={`num ${u.missing ? 'warn' : ''}`}>{num(u.missing ?? 0)}</td>
+                      <td className="small">
+                        <PaidStatus rows={ledgerRows.filter((r) => r.upload_id === u.id && (r.kind === 'supplier' || r.grp === MISSING_GROUP) && (r.due > 0 || r.unpriced > 0 || r.paid))} />
+                        <CopyTransfers rows={ledgerRows.filter((r) => r.upload_id === u.id)} heading={`${thaiShortDate(u.date)} ${roundLabel(u.round)}`} />
+                      </td>
+                      <td className="small muted">{u.saved_by.split('@')[0]}</td>
+                      <td className="small">
+                        <button className="small" onClick={() => openHistory(u)}>เปิด</button>
+                        {(role === 'owner' || role === 'admin') && <> · <button className="link small danger" onClick={() => removeHistory(u)}>ลบ</button></>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
       )}
 
       {printing && <PrintSheets groups={printing} date={date} round={round} />}
@@ -856,19 +893,19 @@ function GroupCard({ group: g, open, onToggle, found, missing, onMissing, onPric
         <button className="link po-group-title" onClick={onToggle} aria-expanded={open}>
           <Icon name="chevron" size={14} />
           <b>{g.name}</b>
-          <span className={`pill ${g.kind === 'review' || g.kind === 'unassigned' ? 'bad' : g.kind === 'supplier' ? 'on' : ''}`}>{groupKindLabel(g.name, g.kind)}</span>
-          <span className="muted small">{num(g.pieces)} ชิ้น · {num(rowsOnSheet)} รายการ</span>
+          {(g.kind === 'review' || g.kind === 'unassigned' || open) && <span className={`pill ${g.kind === 'review' || g.kind === 'unassigned' ? 'bad' : g.kind === 'supplier' ? 'on' : ''}`}>{groupKindLabel(g.name, g.kind)}</span>}
+          <span className="muted small">{num(g.pieces)} ชิ้น{open ? ` · ${num(rowsOnSheet)} รายการ` : ''}</span>
           {missingHere > 0 && <span className="pill warn">ของไม่มี {num(missingHere)}</span>}
-          {total && <span className="pill po-money" title="ยอดเงินของที่ได้จริง (ภายใน ไม่ส่งร้าน)">฿{num(total.amount)}{total.unpriced ? ` · ยังไม่มีทุน ${num(total.unpriced)} ชิ้น` : ''}</span>}
+          {open && total && <span className="pill po-money" title="ยอดเงินของที่ได้จริง (ภายใน ไม่ส่งร้าน)">฿{num(total.amount)}{total.unpriced ? ` · ยังไม่มีทุน ${num(total.unpriced)} ชิ้น` : ''}</span>}
         </button>
-        <div className="row-actions">
+        {open && <div className="row-actions">
           <CopyOrdersButton orders={orderNumbersOf(g.lines)} />
           {g.kind !== 'review' && <>
             <button className={`small ${wantsPictures(g) ? 'primary' : ''}`} onClick={onPictures} disabled={busy} title="ใบสั่งเป็นรูป: รูปสินค้า + SKU + จำนวน (แยกตามออเดอร์ได้ สำหรับโกดังจีน)">รูปภาพ</button>
             <button className="small" onClick={onPrint} disabled={busy}>พิมพ์</button>
             <button className="small" onClick={onExcel} disabled={busy}>Excel</button>
           </>}
-        </div>
+        </div>}
       </div>
       {open && (
         <>
@@ -1083,15 +1120,72 @@ function PriceCell({ line: l, onSave }: { line: PurchaseLine; onSave: ((price: n
   );
 }
 
+/** Home list: one saved round, what it owes the shops we pay and whether it was transferred. */
+function RecentRound({ upload: u, rows, onOpen }: { upload: PurchaseUpload; rows: LedgerRow[]; onOpen: () => void }) {
+  const shops = transfersFromLedger(rows);
+  const due = shops.reduce((n, t) => n + t.amount, 0);
+  const done = shops.filter((t) => t.done).length;
+  const status = !shops.length ? null : done === shops.length ? <span className="good">โอนครบ</span> : done ? <span className="warn">โอนแล้ว {done}/{shops.length}</span> : <span className="warn">ยังไม่โอน</span>;
+  return (
+    <button className="po-item" onClick={onOpen}>
+      <span><b>{thaiShortDate(u.date)} {roundLabel(u.round)}</b><span className="small muted block">{num(u.pieces)} ชิ้น</span></span>
+      <span className="right">{shops.length ? <b>฿{num(due)}</b> : <span className="muted">—</span>}<span className="small block">{status}</span></span>
+    </button>
+  );
+}
+
+/** โอนเงิน tab: each shop we pay, how much, whether the amount can be trusted, a paid tick; one copy button. */
+function PayTab({ transfers, totals, payments, onPay, onExport, busy, heading, onOpenShop }: {
+  transfers: ReturnType<typeof transferList>; totals: ReturnType<typeof supplierTotals>; payments: Map<string, LedgerRow>;
+  onPay: ((grp: string, v: { paid: number | null; done: boolean; note: string }) => Promise<void>) | null;
+  onExport: () => void; busy: boolean; heading: string; onOpenShop: (name: string) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [detail, setDetail] = useState(false);
+  const short = transfers.filter((t) => t.unpriced > 0);
+  const copy = async () => { if (await copyText(transferText(transfers, heading))) { setCopied(true); setTimeout(() => setCopied(false), 2000); } };
+  if (!transfers.length) return <div className="card po-pad muted">รอบนี้ไม่มีร้านที่ต้องโอน (มีแต่โกดังของเรา)</div>;
+  return (
+    <>
+      <div className="card po-list">
+        {short.length > 0 && <div className="banner po-flat">{num(short.length)} ร้านยอดยังไม่ครบ (ไม่มีทุน {num(short.reduce((n, t) => n + t.unpriced, 0))} ชิ้น) · กดชื่อร้านเพื่อใส่ทุน</div>}
+        {transfers.map((t) => {
+          const p = payments.get(t.name);
+          return (
+            <div key={t.name} className="po-item">
+              <button className="link" onClick={() => onOpenShop(t.name)}><b>{t.name}</b></button>
+              <span className="right">
+                <b>฿{num(t.amount)}</b>{' '}
+                <span className={`small ${t.done ? 'good' : !t.unpriced ? 'good' : t.amount > 0 ? 'warn' : 'bad'}`}>{t.done ? 'จ่ายแล้ว' : !t.unpriced ? 'โอนได้' : t.amount > 0 ? 'ไม่ครบ' : 'ไม่มีทุน'}</span>
+                <input type="checkbox" aria-label={`จ่ายแล้ว ${t.name}`} checked={t.done} disabled={!onPay}
+                  onChange={() => onPay?.(t.name, { paid: p?.paid ?? null, done: !t.done, note: p?.note ?? '' })} />
+              </span>
+            </div>
+          );
+        })}
+        <div className="po-foot">
+          <button className="primary wide" onClick={copy}>{copied ? 'คัดลอกแล้ว · วางใน LINE ได้เลย' : 'คัดลอกสรุปโอน'}</button>
+          <p className="small muted center">
+            <button className="link small inline" onClick={onExport} disabled={busy}>Excel สรุปจ่ายร้าน</button> ·{' '}
+            <button className="link small inline" onClick={() => setDetail(!detail)}>{detail ? 'ซ่อนรายละเอียด' : 'รายละเอียด / จดยอดโอนจริง'}</button>
+          </p>
+          <p className="small muted center">ยอด = ชิ้นที่ร้านส่งจริง × ทุน (ชีตคอลัมน์ H หรือที่ใส่ในเว็บ) · โกดังของเราไม่ต้องโอน</p>
+        </div>
+      </div>
+      {detail && <PaymentCard totals={totals} onExport={onExport} busy={busy} payments={payments} onPay={onPay} heading={heading} startOpen />}
+    </>
+  );
+}
+
 /**
  * Our side only: what each supplier is owed for what it delivered (out-of-stock pieces not counted), gaps in costs,
  * and what was actually paid — amount, settled tick, note — with the difference.
  */
-function PaymentCard({ totals, onExport, busy, payments, onPay, heading }: {
-  totals: ReturnType<typeof supplierTotals>; onExport: () => void; busy: boolean; heading: string;
+function PaymentCard({ totals, onExport, busy, payments, onPay, heading, startOpen = false }: {
+  totals: ReturnType<typeof supplierTotals>; onExport: () => void; busy: boolean; heading: string; startOpen?: boolean;
   payments: Map<string, LedgerRow>; onPay: ((grp: string, v: { paid: number | null; done: boolean; note: string }) => Promise<void>) | null;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(startOpen);
   const sum = (f: 'ordered' | 'missing' | 'received' | 'amount' | 'unpriced') => totals.reduce((n, t) => n + t[f], 0);
   const suppliers = totals.filter((t) => t.kind === 'supplier' || t.name === MISSING_GROUP);
   const paidSum = totals.reduce((n, t) => n + (payments.get(t.name)?.paid ?? 0), 0);
@@ -1401,11 +1495,11 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 /** Copies every order number given, one per line (pastes straight into Bigseller's search or a sheet). */
-function CopyOrdersButton({ orders, label = 'คัดลอกเลขคำสั่งซื้อ' }: { orders: string[]; label?: string }) {
+function CopyOrdersButton({ orders, label = 'คัดลอกเลขคำสั่งซื้อ', link = false }: { orders: string[]; label?: string; link?: boolean }) {
   const { toast } = useUi();
   if (!orders.length) return null;
   return (
-    <button className="small" title="คัดลอกเลขคำสั่งซื้อทั้งหมด บรรทัดละเลข" onClick={async () => {
+    <button className={link ? 'link small inline' : 'small'} title="คัดลอกเลขคำสั่งซื้อทั้งหมด บรรทัดละเลข" onClick={async () => {
       toast((await copyText(orders.join('\n'))) ? `คัดลอกเลขคำสั่งซื้อ ${num(orders.length)} เลขแล้ว` : 'คัดลอกไม่ได้ในเบราว์เซอร์นี้', 'ok');
     }}>{label} ({num(orders.length)})</button>
   );
