@@ -40,7 +40,7 @@ export function planTasks(i: { free: number; winners: Winner[]; tried: Map<strin
   // A new product starts in the format that really won most (≥ 1 win), else the format the shop's running ads use.
   const top = vars.find((v) => (i.results ?? []).some((x) => x.key === v.key && x.wins > 0));
   const lc = (x: string) => x.toLowerCase();
-  const promo = (code: string) => { const p = i.promos.get(lc(code)); return p ? ` · ราคาบนภาพ: ${p}` : ' · ราคา: ใช้ตามช่องโปรในเว็บ ถ้าว่างให้ถามแม็กซ์ก่อน'; };
+  const promo = (code: string) => { const p = i.promos.get(lc(code)); return p ? ` · ราคาบนภาพ: ${p}` : ' · ราคา: ยังไม่มีโปรในเว็บ — ห้ามใส่ราคาหรือโปรบนภาพ (ถ้าเป็นคนทำและอยากใส่ราคา ถามแม็กซ์ก่อน)'; };
   // one winner per product: its best set
   const best = new Map<string, Winner>();
   for (const w of [...i.winners].sort((a, b) => b.roas - a.roas)) if (!best.has(lc(w.code))) best.set(lc(w.code), w);

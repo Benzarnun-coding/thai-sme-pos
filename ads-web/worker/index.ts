@@ -405,7 +405,7 @@ async function loadBrief(env: Env, opts: { photoOnly?: boolean } = {}) {
   const [goal, cfg, counts, fresh, products] = await Promise.all([
     loadGoal(env).catch(() => null), grokAds.loadStudioAds(env.DB),
     env.DB.prepare(`SELECT sum(status = 'running') running, sum(status = 'proposed') proposed, sum(status = 'done') done, sum(status = 'graduated') graduated FROM grok_ads`).first<{ running: number | null; proposed: number | null; done: number | null; graduated: number | null }>(),
-    grokAds.freshImages(env.DB), studio.recommendedProducts(env.DB, 8).catch(() => []),
+    grokAds.freshImages(env.DB), studio.recommendedProducts(env.DB, opts.photoOnly ? 40 : 8).catch(() => []),
   ]);
   const { results: live } = await env.DB.prepare(`SELECT code, count(*) n FROM grok_ads WHERE status IN ('running', 'proposed', 'working') GROUP BY code`).all<{ code: string; n: number }>();
   const b = brief({
@@ -443,7 +443,12 @@ async function studioCron(env: Env, limit = 2): Promise<void> {
   // The site makes one picture itself for the first task of "งานวันนี้ของ Grok" (OpenAI; off without OPENAI_API_KEY).
   const ai = await imageAi.withOpenAiKey(env);
   if (ai.OPENAI_API_KEY) {
-    const made = await loadBrief(env, { photoOnly: true }).then((b) => imageAi.autoImage(ai, b.tasks, {
+    // The site's own pictures look at the 40 products with the most ad spend, not the 8 the /studio card shows
+    // (4–7 Dec: the 8 had used every task, the list came back empty, and no picture was made for four days unseen).
+    const made = await loadBrief(env, { photoOnly: true }).then(async (b) => {
+      if (!b.tasks.length && b.images_now > 0) await audit(env.DB, 'ai', 'studio.image.ai.none', 'creative_candidates', { wanted: b.images_now, why: 'ไม่มีงานภาพ: สินค้าที่มีรูปถูกทำครบทุกแบบแล้ว' });
+      return b;
+    }).then((b) => imageAi.autoImage(ai, b.tasks, {
       prompt: (code, styleId) => studio.learnedImagePrompt(env, code, styleId).then((r) => r.prompt),
       productName: (code) => studio.listProducts(env.DB, code, true).then((l) => l[0]?.name ?? ''),
       check: (id) => studio.checkImage(env, id),
