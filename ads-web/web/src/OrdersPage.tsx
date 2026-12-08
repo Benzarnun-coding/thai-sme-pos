@@ -1105,7 +1105,7 @@ function PaymentCard({ totals, onExport, busy, payments, onPay, heading }: {
           {transfers.map((t) => (
             <span key={t.name} className={`pill ${t.done ? 'on' : t.unpriced ? 'warn' : ''}`}
               title={t.unpriced ? `ยังไม่มีทุน ${num(t.unpriced)} ชิ้น ยอดนี้ยังไม่ครบ ห้ามโอนตามยอดนี้ เติมทุนในช่อง "ทุน/ตัว" หรือหน้างานค้าง` : t.done ? 'ติ๊กจ่ายแล้ว' : 'ยอดครบ โอนตามนี้ได้'}>
-              {t.name} ฿{num(t.amount)}{t.unpriced ? ` · ยอดไม่ครบ (ขาดทุน ${num(t.unpriced)} ชิ้น)` : ''}{t.done ? ' · จ่ายแล้ว' : ''}
+              {t.name} ฿{num(t.amount)}{t.unpriced ? ` · ยอดไม่ครบ (ไม่มีทุน ${num(t.unpriced)} ชิ้น)` : ''}{t.done ? ' · จ่ายแล้ว' : ''}
             </span>
           ))}
           <button className="small" onClick={copyTransfers}>{copied ? 'คัดลอกแล้ว' : 'คัดลอกสรุปโอน'}</button>
