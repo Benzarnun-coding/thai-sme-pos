@@ -43,10 +43,10 @@ export async function nextGrok(db: D1Database, now = new Date()): Promise<{ set_
   const stale = new Date(now.getTime() - 30 * 60_000).toISOString();
   return db.prepare(
     `SELECT set_id FROM grok_ads WHERE status = 'proposed'
-        OR (status = 'failed' AND (instr(error, 'limit') > 0 OR instr(error, '#613') > 0 OR instr(error, 'too many') > 0 OR instr(error, ?2) > 0) AND coalesce(claimed_at, '') < ?1)
+        OR (status = 'failed' AND (instr(error, 'limit') > 0 OR instr(error, '#613') > 0 OR instr(error, 'too many') > 0 OR instr(error, ?2) > 0 OR instr(error, ?3) > 0) AND coalesce(claimed_at, '') < ?1)
         OR (status = 'working' AND coalesce(claimed_at, '') < ?1)
       ORDER BY status = 'proposed' DESC, announced_at, set_id LIMIT 1`,
-  ).bind(stale, 'อ่านงบรวมจาก Meta').first<{ set_id: number }>();
+  ).bind(stale, 'อ่านงบรวมจาก Meta', 'ให้ใช้เป็นต้นแบบ').first<{ set_id: number }>(); // + no template yet (8 Dec: templateAd fixed, 801/3 ×4 waiting)
 }
 
 /**
