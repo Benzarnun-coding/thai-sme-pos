@@ -269,10 +269,21 @@ async function creativeCandidates(db: D1Database, code: string, limit = 8): Prom
 }
 
 /** The product's running ad with the most spend (from /studio/posts), the template for a new "(Grok)" ad. */
+// 8 Dec: only the top post was looked at; for 801/3 that was a "(Grok)" test ad, so four approved sets failed with
+// "no template" although other 801/3 posts were running. Now: every running post of the code, most spend first, then
+// the same model's other colours (801/1 for 801/3).
 export async function templateAd(db: D1Database, code: string): Promise<{ ad_id: string; campaign_name: string } | null> {
-  const p = await db.prepare(`SELECT ads FROM meta_posts WHERE active = 1 AND code = ?1 ORDER BY spend DESC LIMIT 1`).bind(code).first<{ ads: string }>();
-  const ads = p ? (JSON.parse(p.ads) as { ad_id: string; campaign_name: string }[]).filter((a) => !/\(Grok\)/.test(a.campaign_name)) : [];
-  return ads[0] ? { ad_id: ads[0].ad_id, campaign_name: ads[0].campaign_name } : null;
+  const family = code.split('/')[0];
+  const { results } = await db.prepare(
+    `SELECT ads, code = ?1 COLLATE NOCASE AS own FROM meta_posts WHERE active = 1 AND (code = ?1 COLLATE NOCASE OR code LIKE ?2) ORDER BY own DESC, spend DESC LIMIT 30`,
+  ).bind(code, `${family}/%`).all<{ ads: string; own: number }>();
+  for (const p of results) {
+    let ads: { ad_id: string; ad_name?: string; campaign_name: string }[] = [];
+    try { ads = JSON.parse(p.ads); } catch { continue; }
+    const a = ads.find((x) => !/\(Grok\)/.test(x.campaign_name) && !/\(Grok\)/.test(x.ad_name ?? ''));
+    if (a) return { ad_id: a.ad_id, campaign_name: a.campaign_name };
+  }
+  return null;
 }
 
 const toBase64 = (data: ArrayBuffer | number[]) => {
