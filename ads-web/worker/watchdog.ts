@@ -68,8 +68,11 @@ export async function gatherFacts(db: D1Database, opts: { p365Login: () => Promi
     db.prepare('SELECT count(*) AS n FROM p365_uploads WHERE date = ?').bind(opts.yesterday).first<{ n: number }>().catch(() => null),
     db.prepare('SELECT run_at, report FROM runs WHERE dry_run = 0 ORDER BY run_at DESC LIMIT 1').first<{ run_at: string; report: string }>().catch(() => null),
     db.prepare(`SELECT count(*) AS n FROM creative_candidates WHERE kind = 'image' AND created_by = 'ai' AND created_at >= ?`).bind(since).first<{ n: number }>().catch(() => null),
-    db.prepare(`SELECT action, count(*) AS n, (SELECT detail FROM audit b WHERE b.action = a.action AND b.at >= ?1 ORDER BY b.at DESC LIMIT 1) AS last
-                FROM audit a WHERE a.at >= ?1 AND a.action IN (SELECT value FROM json_each(?2)) GROUP BY action`).bind(since, JSON.stringify(FAILURE_ACTIONS)).all<{ action: string; n: number; last: string | null }>().catch(() => ({ results: [] as { action: string; n: number; last: string | null }[] })),
+    // A test-ad launch that failed and then went live on a later try is not a problem any more (9 Dec: 7 sets failed on
+    // 8 Dec, all were running by midnight, and the 10:00 watchdog still tagged Benz and Max about them).
+    db.prepare(`WITH f AS (SELECT action, at, detail FROM audit a WHERE a.at >= ?1 AND a.action IN (SELECT value FROM json_each(?2))
+                  AND NOT (a.action = 'grokad.failed' AND EXISTS (SELECT 1 FROM grok_ads g WHERE g.set_id = CAST(a.target AS INTEGER) AND g.status IN ('running', 'graduated', 'done', 'stopped'))))
+                SELECT action, count(*) AS n, (SELECT detail FROM f b WHERE b.action = f.action ORDER BY b.at DESC LIMIT 1) AS last FROM f GROUP BY action`).bind(since, JSON.stringify(FAILURE_ACTIONS)).all<{ action: string; n: number; last: string | null }>().catch(() => ({ results: [] as { action: string; n: number; last: string | null }[] })),
     db.prepare(`SELECT value FROM settings WHERE key = 'kill_switch'`).first<{ value: string }>().catch(() => null),
     opts.p365Login().catch((err) => ({ ok: false, error: String(err?.message ?? err) })),
     db.prepare(`SELECT detail FROM audit WHERE action = 'studio.image.ai.none' AND at >= ? ORDER BY at DESC LIMIT 1`).bind(since).first<{ detail: string }>().catch(() => null),
