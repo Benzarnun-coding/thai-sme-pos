@@ -477,6 +477,17 @@ async function loadBrief(env: Env, opts: { photoOnly?: boolean } = {}) {
 /** Every hour (STUDIO_CRON): judge new images, make post sets, propose them in #studio-training, stop "(Grok)" ads past 14 days. */
 async function studioCron(env: Env, limit = 2): Promise<void> {
   const cfg = await grokAds.loadStudioAds(env.DB);
+  try {
+    await studioAdSteps(env, cfg, limit);
+  } finally {
+    // Pictures last (Benz 2026-12-10): 4 pictures took the 17:15 run past what the Worker allows and the ad steps
+    // never ran; now a run that dies while drawing has already made sets and launched ads, and new pictures become
+    // ads in the next run.
+    await studioImages(env);
+  }
+}
+
+async function studioImages(env: Env): Promise<void> {
   // The site makes one picture itself for the first task of "งานวันนี้ของ Grok" (OpenAI; off without OPENAI_API_KEY).
   const ai = await imageAi.withOpenAiKey(env);
   if (ai.OPENAI_API_KEY) {
@@ -513,6 +524,9 @@ async function studioCron(env: Env, limit = 2): Promise<void> {
       await audit(env.DB, 'watchdog', 'watchdog.images', 'system', { posted, why });
     }
   }
+}
+
+async function studioAdSteps(env: Env, cfg: Awaited<ReturnType<typeof grokAds.loadStudioAds>>, limit: number): Promise<void> {
   await grokAds.aiJudgeImages(env, 3).catch((err) => console.error('image judge', err));
   const sets = await grokAds.autoSets(env, cfg.days, limit).catch(async (err) => { console.error('auto sets', err); await audit(env.DB, 'ai', 'studio.autosets.error', 'creative_sets', { error: String(err?.message ?? err) }); return []; });
   if (sets.length) await audit(env.DB, 'ai', 'studio.autosets', 'creative_sets', sets);
