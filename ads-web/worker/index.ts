@@ -312,6 +312,8 @@ async function watchdog(env: Env, opts: { post?: 'issues' | 'always' | 'never' }
  * but one launch an hour left 17 waiting ("รูปเยอะแยะไม่เห็น ads มันจะเปิดเพิ่มให้เลย" → 3, then "เปิดมากกว่านี้ก็ได้" → 6). The first failure ends the run;
  * a failed or half-done one is picked up again after 30 minutes (nextGrok). */
 const AUTO_GROK_PER_RUN = 6;
+/** Pictures the hourly studio run makes (was 1). */
+const IMAGES_PER_RUN = 3;
 
 /** Autopilot: launch the oldest open "(Grok)" proposals and say so in Discord. */
 async function autoGrok(env: Env): Promise<void> {
@@ -482,16 +484,27 @@ async function studioCron(env: Env, limit = 2): Promise<void> {
   if (ai.OPENAI_API_KEY) {
     // The site's own pictures look at the 40 products with the most ad spend, not the 8 the /studio card shows
     // (4–7 Dec: the 8 had used every task, the list came back empty, and no picture was made for four days unseen).
-    const made = await loadBrief(env, { photoOnly: true }).then(async (b) => {
+    await loadBrief(env, { photoOnly: true }).then(async (b) => {
       if (!b.tasks.length && b.images_now > 0) await audit(env.DB, 'ai', 'studio.image.ai.none', 'creative_candidates', { wanted: b.images_now, why: 'ไม่มีงานภาพ: สินค้าที่มีรูปถูกทำครบทุกแบบแล้ว' });
       return b;
     // Posts the team turned down in Discord come first (teamInbox.ts redoTasks).
-    }).then(async (b) => imageAi.autoImage(ai, [...(await redoTasks(env.DB)), ...b.tasks], {
-      prompt: (code, styleId) => studio.learnedImagePrompt(env, code, styleId).then((r) => r.prompt),
-      productName: (code) => studio.listProducts(env.DB, code, true).then((l) => l[0]?.name ?? ''),
-      check: (id) => studio.checkImage(env, id),
-    })).catch(async (err) => { await audit(env.DB, 'ai', 'studio.image.ai.error', 'creative_candidates', { error: String(err?.message ?? err) }); return null; });
-    if (made) await audit(env.DB, 'ai', 'studio.image.ai.made', String(made.id), made);
+    }).then(async (b) => {
+      // Up to IMAGES_PER_RUN pictures an hour (Benz 2026-12-10: one an hour never reached the daily cap, so few new ads);
+      // each next picture takes the next task. The daily cap and work hours are still checked inside autoImage.
+      let tasks = [...(await redoTasks(env.DB)), ...b.tasks];
+      for (let i = 0; i < IMAGES_PER_RUN && tasks.length; i++) {
+        const one = await imageAi.autoImage(ai, tasks, {
+          prompt: (code, styleId) => studio.learnedImagePrompt(env, code, styleId).then((r) => r.prompt),
+          productName: (code) => studio.listProducts(env.DB, code, true).then((l) => l[0]?.name ?? ''),
+          check: (id) => studio.checkImage(env, id),
+        });
+        if (!one) break;
+        await audit(env.DB, 'ai', 'studio.image.ai.made', String(one.id), one);
+        const at = tasks.findIndex((t) => t.code === one.code && t.key === one.key);
+        tasks = at >= 0 ? tasks.slice(at + 1) : tasks.slice(1);
+      }
+      return null;
+    }).catch(async (err) => { await audit(env.DB, 'ai', 'studio.image.ai.error', 'creative_candidates', { error: String(err?.message ?? err) }); return null; });
     // Same-day alarm (Benz 2026-12-08): by the 15:15 run not one picture today → tag Benz and Max now, not tomorrow.
     if ((new Date().getUTCHours() + 7) % 24 === 15 && (await imageAi.usedToday(env.DB).catch(() => 1)) === 0) {
       const last = await env.DB.prepare(`SELECT action, detail FROM audit WHERE action IN ('studio.image.ai.error', 'studio.image.ai.none') AND at >= ? ORDER BY at DESC LIMIT 1`)
