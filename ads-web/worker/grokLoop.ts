@@ -96,3 +96,23 @@ export function chatVoice(reads: string[], maxChars = 1500): string {
   for (const l of out) { if (seen.has(l) || used + l.length > maxChars) continue; seen.add(l); kept.push(`- ${l}`); used += l.length; }
   return kept.join('\n');
 }
+
+// ---- proposals nobody answered (Benz 2026-12-10: Max approves each post; no answer in 12 h → tag him) ----
+
+export const REMIND_AFTER_H = 12;
+/**
+ * The sets to remind about now: waiting ≥ 12 h, at most one reminder per 12 h, only 08:00–21:00 Bangkok (a post from
+ * the evening is reminded in the morning, not at night).
+ */
+export function waitingToRemind(sets: { set_id: number; code: string; announced_at: string | null }[], lastRemind: string | null, now: Date): { set_id: number; code: string; hours: number }[] {
+  const h = (now.getUTCHours() + 7) % 24;
+  if (h < 8 || h >= 21) return [];
+  if (lastRemind && now.getTime() - Date.parse(lastRemind) < REMIND_AFTER_H * 3_600_000) return [];
+  return sets.filter((s) => s.announced_at && now.getTime() - Date.parse(s.announced_at) >= REMIND_AFTER_H * 3_600_000)
+    .map((s) => ({ set_id: s.set_id, code: s.code, hours: Math.floor((now.getTime() - Date.parse(s.announced_at!)) / 3_600_000) }));
+}
+
+export function remindText(waiting: { set_id: number; code: string; hours: number }[], mention: string): string {
+  const list = waiting.slice(0, 15).map((w) => `${w.code} ชุด#${w.set_id} (${w.hours} ชม.)`).join(' · ');
+  return `⏰ ${mention} มี ${waiting.length} ชุดโพสต์รอคำตอบเกิน ${REMIND_AFTER_H} ชม. แล้วค่ะ: ${list}${waiting.length > 15 ? ' …' : ''}\nเลื่อนขึ้นไปกด ✅ อนุมัติ ลงเลย หรือ ❌ ไม่ลง (พิมพ์สิ่งที่ต้องแก้ได้) — ชุดที่ยังไม่กดจะไม่ถูกลงค่ะ`.slice(0, 1900);
+}

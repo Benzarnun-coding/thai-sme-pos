@@ -46,7 +46,7 @@ import * as trial from './playbookTrial.ts';
 import * as grokAds from './grokAds.ts';
 import { loadTaskInputs, planTasks, TASK_LABEL, VARIABLES } from './grokTasks.ts';
 import { loadLessons } from './realLessons.ts';
-import { brief } from './grokLoop.ts';
+import { brief, remindText, waitingToRemind } from './grokLoop.ts';
 import { aiEnabled, askAI, botErrors, botRateText, citeKey, INSIGHT_SYSTEM, insightPrompt, transcript, type Conversation } from './chatInsights.ts';
 import { editKb, fixedBefore, kbMessage, kbModal, rewriteKb, kbPasteText, listKb, markApplied, postBot, proposeItems, repeatsText, setKbStatus, speaker, type KbItem } from './botKb.ts';
 import { checkDoc, docIdFrom, docLive, docText, loadDocSettings, saveDocSettings, serviceEmail, writeDoc } from './botKbDoc.ts';
@@ -313,6 +313,21 @@ const AUTO_GROK_PER_RUN = 6;
 /** Pictures the hourly studio run makes (was 1). */
 const IMAGES_PER_RUN = 4; // 12 work-hour runs × 4 ≥ the 40/day cap (Benz 10 Dec)
 
+/** Proposals nobody answered for 12 h: one message in #studio-training tagging the deciders (grokLoop.waitingToRemind). */
+async function remindWaiting(env: Env): Promise<void> {
+  if (!env.DISCORD_BOT_TOKEN || !env.DISCORD_STUDIO_CHANNEL_ID || (await autopilot.loadAutopilot(env.DB)).grok) return;
+  const { results } = await env.DB.prepare(`SELECT set_id, code, announced_at FROM grok_ads WHERE status = 'proposed' ORDER BY announced_at`).all<{ set_id: number; code: string; announced_at: string | null }>();
+  const last = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'grok_remind_at'`).first<{ value: string }>().catch(() => null);
+  const now = new Date();
+  const waiting = waitingToRemind(results, last?.value ?? null, now);
+  if (!waiting.length) return;
+  const mention = idList(env.DISCORD_DECIDER_IDS).map((id) => `<@${id}>`).join(' ');
+  const id = await postBot({ ...env, DISCORD_CHAT_CHANNEL_ID: env.DISCORD_STUDIO_CHANNEL_ID }, { content: remindText(waiting, mention) }, true);
+  if (!id) return;
+  await env.DB.prepare(`INSERT INTO settings (key, value) VALUES ('grok_remind_at', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(now.toISOString()).run();
+  await audit(env.DB, 'ai', 'grokad.remind', 'grok_ads', { sets: waiting.map((w) => w.set_id) });
+}
+
 /** Autopilot: launch the oldest open "(Grok)" proposals and say so in Discord. */
 async function autoGrok(env: Env): Promise<void> {
   for (let i = 0; i < AUTO_GROK_PER_RUN; i++) if (!(await autoGrokOne(env))) return;
@@ -545,6 +560,7 @@ async function studioAdSteps(env: Env, cfg: Awaited<ReturnType<typeof grokAds.lo
   const sets = await grokAds.autoSets(env, cfg.days, limit).catch(async (err) => { console.error('auto sets', err); await audit(env.DB, 'ai', 'studio.autosets.error', 'creative_sets', { error: String(err?.message ?? err) }); return []; });
   if (sets.length) await audit(env.DB, 'ai', 'studio.autosets', 'creative_sets', sets);
   await grokAds.proposeStep(env, cfg, limit).catch((err) => console.error('grok propose', err));
+  await remindWaiting(env).catch((err) => console.error('grok remind', err));
   // The team's replies to the bot in Discord, in case no webhook delivery came (teamInbox.ts).
   await inboxStep(env as any, (system, content) => studio.askClaude(env, system, content, 800, 'low'), { stop: await teamStopFor(env) }).catch((err) => console.error('team inbox', err));
   await autoGrok(env).catch(async (err) => { await audit(env.DB, 'autopilot', 'grokad.auto.error', 'grok_ads', { error: String(err?.message ?? err) }); });

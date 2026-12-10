@@ -55,3 +55,15 @@ test('chatVoice: keeps the two sections, drops citations and duplicates', () => 
   assert.ok(!v.includes('ลูกค้า 3') && !v.includes('ไม่เกี่ยว'));
   assert.equal(chatVoice(['ไม่มีหัวข้อ']), '');
 });
+
+test('waitingToRemind: 12 h without an answer tags once per 12 h, daytime only', async () => {
+  const { waitingToRemind, remindText } = await import('./grokLoop.ts');
+  const sets = [{ set_id: 120, code: 'D02', announced_at: '2026-12-11T01:15:00.000Z' }, { set_id: 121, code: '501/1', announced_at: '2026-12-11T09:15:00.000Z' }];
+  const at = (iso: string) => new Date(iso);
+  assert.deepEqual(waitingToRemind(sets, null, at('2026-12-11T12:15:00.000Z')), []); // 11 h
+  assert.deepEqual(waitingToRemind(sets, null, at('2026-12-11T13:15:00.000Z')), [{ set_id: 120, code: 'D02', hours: 12 }]); // 20:15 Bangkok
+  assert.deepEqual(waitingToRemind(sets, null, at('2026-12-11T15:15:00.000Z')), []); // 22:15 Bangkok: not at night
+  assert.equal(waitingToRemind(sets, null, at('2026-12-12T01:15:00.000Z')).length, 2); // 08:15 next morning
+  assert.deepEqual(waitingToRemind(sets, '2026-12-11T13:15:00.000Z', at('2026-12-12T01:14:00.000Z')), []); // reminded < 12 h ago
+  assert.match(remindText([{ set_id: 120, code: 'D02', hours: 12 }], '<@1>'), /<@1> มี 1 ชุดโพสต์รอคำตอบเกิน 12 ชม.*D02 ชุด#120 \(12 ชม\.\)/s);
+});
