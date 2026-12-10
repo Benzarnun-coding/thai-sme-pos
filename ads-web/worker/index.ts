@@ -77,7 +77,7 @@ import * as autopilot from './autopilot.ts';
 import { retryMetaLimit } from './metaRetry.ts';
 import { findIssues, gatherFacts, watchMessage } from './watchdog.ts';
 import { digestText, gatherDigest } from './adsDigest.ts';
-import { inboxStep, teamStopFor } from './teamInbox.ts';
+import { inboxStep, redoTasks, teamStopFor } from './teamInbox.ts';
 import * as brain from './brain.ts';
 import { shadowStats, shadowStep } from './noteShadow.ts';
 import { closeCase as closeBillCase, keyMatches, readClose, recentClosed } from './caseDone.ts';
@@ -471,7 +471,8 @@ async function studioCron(env: Env, limit = 2): Promise<void> {
     const made = await loadBrief(env, { photoOnly: true }).then(async (b) => {
       if (!b.tasks.length && b.images_now > 0) await audit(env.DB, 'ai', 'studio.image.ai.none', 'creative_candidates', { wanted: b.images_now, why: 'ไม่มีงานภาพ: สินค้าที่มีรูปถูกทำครบทุกแบบแล้ว' });
       return b;
-    }).then((b) => imageAi.autoImage(ai, b.tasks, {
+    // Posts the team turned down in Discord come first (teamInbox.ts redoTasks).
+    }).then(async (b) => imageAi.autoImage(ai, [...(await redoTasks(env.DB)), ...b.tasks], {
       prompt: (code, styleId) => studio.learnedImagePrompt(env, code, styleId).then((r) => r.prompt),
       productName: (code) => studio.listProducts(env.DB, code, true).then((l) => l[0]?.name ?? ''),
       check: (id) => studio.checkImage(env, id),

@@ -173,3 +173,22 @@ export async function teamStopFor(env: any): Promise<TeamStop> {
     },
   };
 }
+
+/**
+ * Posts the team turned down get a new picture first (Benz 2026-12-10: "ปล่อยวิ่งแต่ก็ทำโพสต์ใหม่ได้เลย"): one task per
+ * product with a "ไม่ผ่าน" in the last 7 days and no AI picture of it made since, oldest note first. The task line
+ * carries what was wrong; the product's own notes reach the prompt through teamInstructions.
+ */
+export async function redoTasks(db: D1Database): Promise<{ code: string; key: string; text: string }[]> {
+  const { results } = await db.prepare(
+    `SELECT n.code, n.text, n.set_id, n.at FROM team_notes n
+     WHERE n.verdict = 'reject' AND n.code != '' AND n.active = 1 AND n.at >= datetime('now', '-7 days')
+       AND NOT EXISTS (SELECT 1 FROM creative_candidates c WHERE c.created_by = 'ai' AND lower(c.code) = lower(n.code) AND c.created_at > n.at)
+     ORDER BY n.at`,
+  ).all<{ code: string; text: string; set_id: number | null; at: string }>().catch(() => ({ results: [] as { code: string; text: string; set_id: number | null; at: string }[] }));
+  const seen = new Set<string>();
+  return results.filter((r) => !seen.has(r.code.toLowerCase()) && seen.add(r.code.toLowerCase())).map((r) => ({
+    code: r.code, key: 'team',
+    text: `ทำใหม่แทนภาพ${r.set_id ? ` ชุด#${r.set_id}` : ''} ที่ทีมตีกลับ — ทีมบอกว่า: "${r.text.slice(0, 300)}" ภาพนี้ต้องแก้ทุกข้อที่ทีมติ`,
+  }));
+}

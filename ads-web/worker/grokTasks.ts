@@ -13,7 +13,7 @@ export const VARIABLES: { key: string; label: string; text: string }[] = [
   { key: 'single', label: 'คนเดียวเต็มตัว', text: 'นายแบบคนเดียว เห็นเต็มตัว สีที่ขายดีสุดสีเดียว พื้นหลังเรียบ ราคาใหญ่' },
 ];
 export const NEW_KEY = 'new';
-export const TASK_LABEL: Record<string, string> = { ...Object.fromEntries(VARIABLES.map((v) => [v.key, v.label])), [NEW_KEY]: 'สินค้าใหม่' };
+export const TASK_LABEL: Record<string, string> = { ...Object.fromEntries(VARIABLES.map((v) => [v.key, v.label])), [NEW_KEY]: 'สินค้าใหม่', team: 'ทีมสั่งทำใหม่' };
 
 export interface Winner { code: string; set_id: number; roas: number }
 export interface Task { n: number; code: string; key: string; base_set: number | null; text: string }

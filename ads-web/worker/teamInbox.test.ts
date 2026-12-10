@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { family, forBot, inboxStep, parseNote, postRef, teamInstructions, type DiscordMsg } from './teamInbox.ts';
+import { family, forBot, inboxStep, parseNote, postRef, redoTasks, teamInstructions, type DiscordMsg } from './teamInbox.ts';
 import { sqliteD1 } from './sqliteD1.ts';
 
 const BOT = '999';
@@ -119,4 +119,16 @@ test('a rejected running post: switch off says what it would do, switch on pause
   assert.deepEqual(paused, ['c89']);
   assert.match(on.posts[0].content, /⏸ หยุดแคม ชุด#89 \(501\/1\) แล้วค่ะ/);
   assert.equal((await on.d1.prepare(`SELECT status FROM grok_ads WHERE set_id = 89`).first<{ status: string }>())!.status, 'done');
+});
+
+test('a turned-down post gets a new picture first, once per product, until the AI has drawn it again', async () => {
+  const { d1 } = sqliteD1(`${SCHEMA}\nCREATE TABLE creative_candidates (id INTEGER PRIMARY KEY, code TEXT, created_by TEXT, created_at TEXT);`);
+  const at = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+  const add = (id: string, code: string, h: number, verdict = 'reject') => d1.prepare(`INSERT INTO team_notes (id, channel, author, text, kind, at, code, set_id, verdict) VALUES (?1, 'c1', 'max', ?2, 'image', ?3, ?4, 89, ?5)`)
+    .bind(id, `ไม่ผ่าน ${code}`, at(h), code, verdict).run();
+  await add('1', '501/1', 5); await add('2', '501/1', 4); await add('3', '444/1', 3); await add('4', 'E200', 2, ''); await add('5', '801/3', 300);
+  assert.deepEqual((await redoTasks(d1)).map((t) => t.code), ['501/1', '444/1']);
+  assert.match((await redoTasks(d1))[0].text, /ชุด#89 ที่ทีมตีกลับ .*ไม่ผ่าน 501\/1/);
+  await d1.prepare(`INSERT INTO creative_candidates (code, created_by, created_at) VALUES ('501/1', 'ai', ?1)`).bind(at(1)).run();
+  assert.deepEqual((await redoTasks(d1)).map((t) => t.code), ['444/1']);
 });
