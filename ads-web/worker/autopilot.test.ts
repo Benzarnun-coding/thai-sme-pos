@@ -10,10 +10,10 @@ CREATE TABLE grok_ads (set_id INTEGER PRIMARY KEY, status TEXT, announced_at TEX
 test('autopilot: off unless switched on, only true counts, a patch keeps the other switches', async () => {
   const { d1 } = sqliteD1(schema);
   assert.deepEqual(await loadAutopilot(d1), AUTOPILOT_OFF);
-  assert.deepEqual(cleanAutopilot({ grok: 'yes', dup: 1, cap: true }), { grok: false, dup: false, cap: true, botkb: false, stage: false, brain: false });
+  assert.deepEqual(cleanAutopilot({ grok: 'yes', dup: 1, cap: true }), { grok: false, dup: false, cap: true, botkb: false, stage: false, brain: false, teamstop: false });
   await saveAutopilot(d1, { grok: true, dup: true, cap: true, botkb: true, stage: true, brain: true });
-  assert.deepEqual(await saveAutopilot(d1, { cap: false }), { grok: true, dup: true, cap: false, botkb: true, stage: true, brain: true });
-  assert.deepEqual(await loadAutopilot(d1), { grok: true, dup: true, cap: false, botkb: true, stage: true, brain: true });
+  assert.deepEqual(await saveAutopilot(d1, { cap: false }), { grok: true, dup: true, cap: false, botkb: true, stage: true, brain: true, teamstop: false });
+  assert.deepEqual(await loadAutopilot(d1), { grok: true, dup: true, cap: false, botkb: true, stage: true, brain: true, teamstop: false });
 });
 
 test('autopilot: the oldest open copy question of the last day, the oldest open (Grok) proposal', async () => {

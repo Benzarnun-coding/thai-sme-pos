@@ -5,12 +5,18 @@
 // an instruction for the image / caption writers (`team_notes`, migration 0078). They go into every next picture
 // prompt and caption prompt as "คำสั่งจากทีม" until replaced. What the system can't do itself tags Benz.
 // Needs Discord's "Message Content Intent" switched on for the bot (Developer Portal › Bot), else texts arrive empty.
+// Benz 2026-12-10 (Max turned down five "(Grok)" pictures in one go): a reply to one product's post is kept for that
+// product family only unless it is a general lesson (`scope`), and a "ไม่ผ่าน" (`verdict: reject`) on a running
+// "(Grok)" post pauses that campaign when the autopilot switch `teamstop` is on — off, the reply says what it would do.
 
 export interface InboxEnv { DB: D1Database; DISCORD_BOT_TOKEN?: string; DISCORD_CHANNEL_ID?: string; DISCORD_STUDIO_CHANNEL_ID?: string; DISCORD_APPROVER_IDS?: string; ANTHROPIC_API_KEY?: string; ANTHROPIC_WORKSPACE_ID?: string }
 
 export interface DiscordMsg { id: string; content: string; author: { id: string; username: string; global_name?: string | null; bot?: boolean }; mentions?: { id: string }[]; referenced_message?: { id: string; author: { id: string }; content: string; attachments?: unknown[] } | null; timestamp: string }
 
-export interface Note { kind: 'image' | 'caption' | 'ads' | 'other'; instruction: string; reply: string; needs_person: boolean }
+export interface Note { kind: 'image' | 'caption' | 'ads' | 'other'; instruction: string; reply: string; needs_person: boolean; scope: 'product' | 'all'; verdict: 'reject' | '' }
+
+/** What a team stop may do: `on` = the autopilot switch `teamstop` (and no kill switch); `pause` sets a campaign PAUSED. */
+export interface TeamStop { on: boolean; pause: (campaignId: string) => Promise<void> }
 
 /** Messages that talk to the bot: a reply to its post, or a mention of it. Never its own. */
 export function forBot(msgs: DiscordMsg[], botId: string): DiscordMsg[] {
@@ -27,7 +33,22 @@ export function parseNote(text: string): Note {
   // A picture or caption request is the system's own job: never tags anyone (Benz 2026-11-30: the first reply tagged
   // him only to ask whether the colour photos existed — they did). Only what the system can't do asks a person.
   const own = kind === 'image' || kind === 'caption';
-  return { kind, instruction: String(x.instruction ?? '').trim().slice(0, 400), reply, needs_person: !own && (x.needs_person === true || kind === 'other') };
+  return {
+    kind, instruction: String(x.instruction ?? '').trim().slice(0, 400), reply, needs_person: !own && (x.needs_person === true || kind === 'other'),
+    scope: x.scope === 'all' ? 'all' : 'product', verdict: x.verdict === 'reject' ? 'reject' : '',
+  };
+}
+
+/** The product and set a bot post is about: "🆕 **ระบบเปิดโพสต์ใหม่เอง** — 501/1 ชุด#89 (Grok)" and the studio proposals. */
+export function postRef(content: string): { code: string; set_id: number | null } {
+  const set = /ชุด#(\d+)/.exec(content);
+  const code = /เปิดโพสต์ใหม่เอง\**\s*[—-]\s*(\S+)\s+ชุด#/.exec(content);
+  return { code: code?.[1] ?? '', set_id: set ? Number(set[1]) : null };
+}
+
+/** A product family: "501/1" and "501/3" → 501, "Ni9-1" and "Ni9-5" → ni9. Same back pocket, same cut. */
+export function family(code: string): string {
+  return String(code ?? '').trim().split(/[/\-\s]/)[0].toLowerCase();
 }
 
 const SYSTEM = `คุณคือ "น้องอูนิ" บอทของร้านยีนส์ PK Jeans ใน Discord ทีมตอบกลับโพสต์ของคุณ (เช่น ภาพโฆษณาที่ระบบทำเอง แอดที่เปิดเอง สรุปรายวัน)
@@ -35,7 +56,9 @@ const SYSTEM = `คุณคือ "น้องอูนิ" บอทของ
 ระบบรู้เอง: รูปจริงของทุกสีในแคตตาล็อก (ถ้าสีไหนไม่มีรูป ระบบข้ามสีนั้นเอง) — ห้ามถามทีมเรื่องรูปหรือข้อมูลที่ระบบมีอยู่แล้ว
 ระบบทำเองไม่ได้: เปลี่ยนโปร/ราคา (ทีมต้องใส่ที่หน้าวัตถุดิบ), เปลี่ยนกฎ/เพดานงบ, ลบแอด — ข้อพวกนี้ needs_person = true
 คำตอบสั้น ห้ามถามกลับถ้าไม่จำเป็นจริง
-ตอบ JSON เท่านั้น: {"kind": "image|caption|ads|other", "instruction": "<คำสั่งสั้น ๆ ที่ระบบจะใช้กับงานถัดไป เขียนให้ตัวเขียน prompt ภาพ/แคปชันทำตามได้ทันที หรือ '' ถ้าไม่มี>", "reply": "<ตอบกลับคนนั้นภาษาไทยสุภาพ ลงท้ายค่ะ 1-2 ประโยค: รับทราบ + จะทำอะไรต่อ ห้ามสัญญาสิ่งที่ระบบทำไม่ได้>", "needs_person": true/false}`;
+scope: "product" ถ้าคำสั่งเป็นเรื่องของสินค้ารุ่นในโพสต์นั้น (ลายกระเป๋า สีที่มี ไซซ์ ราคา ดีเทลของรุ่นนี้) — "all" เฉพาะบทเรียนที่ใช้ได้กับทุกรุ่น (พื้นหลังสว่าง ตัวหนังสือใหญ่ ห้ามดูเป็นภาพ AI)
+verdict: "reject" ถ้าเขาบอกว่าโพสต์/ภาพ/แคปชันนั้นไม่ผ่าน ใช้ไม่ได้ ไม่ควรลง — ไม่งั้น ""  (ห้ามบอกในคำตอบว่าหยุดแอดแล้ว ระบบจะต่อท้ายเอง)
+ตอบ JSON เท่านั้น: {"kind": "image|caption|ads|other", "instruction": "<คำสั่งสั้น ๆ ที่ระบบจะใช้กับงานถัดไป เขียนให้ตัวเขียน prompt ภาพ/แคปชันทำตามได้ทันที หรือ '' ถ้าไม่มี>", "reply": "<ตอบกลับคนนั้นภาษาไทยสุภาพ ลงท้ายค่ะ 1-2 ประโยค: รับทราบ + จะทำอะไรต่อ ห้ามสัญญาสิ่งที่ระบบทำไม่ได้>", "needs_person": true/false, "scope": "product|all", "verdict": "reject|"}`;
 
 /** One message → what to do. `ask` is the Claude call (studio.askClaude), passed in so tests need no network. */
 export async function readNote(ask: (system: string, content: unknown) => Promise<{ text: string }>, m: DiscordMsg): Promise<Note> {
@@ -44,13 +67,34 @@ export async function readNote(ask: (system: string, content: unknown) => Promis
   return parseNote(out.text);
 }
 
-/** The instructions the writers get: newest first, one per line, the last 30 days. */
-export async function teamInstructions(db: D1Database, kind: 'image' | 'caption', limit = 8): Promise<string> {
+/**
+ * The instructions the writers get for one product: the general ones and those about its family, newest first, one
+ * per line, the last 30 days. Without a code only the general ones.
+ */
+export async function teamInstructions(db: D1Database, kind: 'image' | 'caption', code = '', limit = 8): Promise<string> {
+  type Row = { instruction: string; author: string; at: string; code: string; scope: string };
   const { results } = await db.prepare(
-    `SELECT instruction, author, at FROM team_notes WHERE kind IN (?1, 'ads') AND instruction != '' AND active = 1 AND at >= datetime('now', '-30 days') ORDER BY at DESC LIMIT ?2`,
-  ).bind(kind, limit).all<{ instruction: string; author: string; at: string }>().catch(() => ({ results: [] as { instruction: string; author: string; at: string }[] }));
-  if (!results.length) return '';
-  return `## คำสั่งจากทีม (ใน Discord ล่าสุดก่อน — ทำตามนี้ ถ้าขัดกับข้ออื่นให้ใช้ข้อนี้ ยกเว้นห้ามเปลี่ยนตัวสินค้าและห้ามแต่งราคา)\n${results.map((r) => `- ${r.instruction} (${r.author} ${r.at.slice(5, 10)})`).join('\n')}`;
+    `SELECT instruction, author, at, code, scope FROM team_notes WHERE kind IN (?1, 'ads') AND instruction != '' AND active = 1 AND at >= datetime('now', '-30 days') ORDER BY at DESC LIMIT 200`,
+  ).bind(kind).all<Row>().catch(() => ({ results: [] as Row[] }));
+  const fam = family(code);
+  const mine = results.filter((r) => r.scope !== 'product' || !r.code || (fam && family(r.code) === fam)).slice(0, limit);
+  if (!mine.length) return '';
+  return `## คำสั่งจากทีม (ใน Discord ล่าสุดก่อน — ทำตามนี้ ถ้าขัดกับข้ออื่นให้ใช้ข้อนี้ ยกเว้นห้ามเปลี่ยนตัวสินค้าและห้ามแต่งราคา)\n${mine.map((r) => `- ${r.instruction} (${r.author} ${r.at.slice(5, 10)}${r.scope === 'product' && r.code ? ` · จากโพสต์ ${r.code}` : ''})`).join('\n')}`;
+}
+
+/** Max said a post doesn't pass: pause its "(Grok)" campaign if it's running and the switch is on. Text for the reply. */
+export async function stopRejected(db: D1Database, setId: number, stop: TeamStop | undefined): Promise<{ stopped: '' | 'paused' | 'dry' | 'failed'; text: string }> {
+  const g = await db.prepare(`SELECT code, campaign_id FROM grok_ads WHERE set_id = ?1 AND status = 'running' AND campaign_id IS NOT NULL`).bind(setId)
+    .first<{ code: string; campaign_id: string }>().catch(() => null);
+  if (!g) return { stopped: '', text: '' };
+  if (!stop?.on) return { stopped: 'dry', text: `🧪 แคม ชุด#${setId} ยังวิ่งอยู่ค่ะ — ถ้าเปิดสวิตช์ "หยุดแอดเมื่อทีมบอกว่าไม่ผ่าน" (หน้าตั้งค่า › ออโต้) ระบบจะหยุดให้ทันที` };
+  try {
+    await stop.pause(g.campaign_id);
+  } catch (err: any) {
+    return { stopped: 'failed', text: `⚠️ หยุดแคม ชุด#${setId} ไม่สำเร็จค่ะ (${String(err?.message ?? err).slice(0, 120)}) ช่วยหยุดใน Ads Manager ด้วยนะคะ` };
+  }
+  await db.prepare(`UPDATE grok_ads SET status = 'done' WHERE set_id = ?1`).bind(setId).run();
+  return { stopped: 'paused', text: `⏸ หยุดแคม ชุด#${setId} (${g.code}) แล้วค่ะ` };
 }
 
 async function discord(env: InboxEnv, path: string, init: { method?: string; body?: unknown } = {}): Promise<any> {
@@ -66,7 +110,7 @@ async function discord(env: InboxEnv, path: string, init: { method?: string; bod
  * Reads, answers and stores. `force` skips the 5-minute gate. The first look at a channel goes back 3 hours (so the
  * reply that started this gets its answer), then only messages after the last one seen.
  */
-export async function inboxStep(env: InboxEnv, ask: (system: string, content: unknown) => Promise<{ text: string }>, opts: { force?: boolean; now?: Date } = {}): Promise<{ read: number; answered: number; empty: number }> {
+export async function inboxStep(env: InboxEnv, ask: (system: string, content: unknown) => Promise<{ text: string }>, opts: { force?: boolean; now?: Date; stop?: TeamStop } = {}): Promise<{ read: number; answered: number; empty: number }> {
   const out = { read: 0, answered: 0, empty: 0 };
   if (!env.DISCORD_BOT_TOKEN || !env.ANTHROPIC_API_KEY) return out;
   const now = opts.now ?? new Date();
@@ -91,15 +135,41 @@ export async function inboxStep(env: InboxEnv, ask: (system: string, content: un
       if (seen) continue;
       const note = await readNote(ask, m).catch(() => parseNote(''));
       const name = m.author.global_name || m.author.username;
-      await env.DB.prepare(`INSERT INTO team_notes (id, channel, author, text, kind, instruction, reply, needs_person, at, active) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1)`)
-        .bind(m.id, channel, name, m.content.slice(0, 2000), note.kind, note.instruction, note.reply, note.needs_person ? 1 : 0, m.timestamp).run();
+      const ref = postRef(m.referenced_message?.content ?? '');
+      if (!ref.code && ref.set_id) ref.code = (await env.DB.prepare('SELECT code FROM grok_ads WHERE set_id = ?').bind(ref.set_id).first<{ code: string }>().catch(() => null))?.code ?? '';
+      const scope = ref.code ? note.scope : 'all';
+      await env.DB.prepare(`INSERT INTO team_notes (id, channel, author, text, kind, instruction, reply, needs_person, at, active, code, set_id, scope, verdict) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?11, ?12, ?13)`)
+        .bind(m.id, channel, name, m.content.slice(0, 2000), note.kind, note.instruction, note.reply, note.needs_person ? 1 : 0, m.timestamp, ref.code, ref.set_id, scope, note.verdict).run();
+      const stopped = note.verdict === 'reject' && ref.set_id ? await stopRejected(env.DB, ref.set_id, opts.stop) : { stopped: '' as const, text: '' };
+      if (stopped.stopped) await env.DB.prepare('UPDATE team_notes SET stopped = ?2 WHERE id = ?1').bind(m.id, stopped.stopped).run();
       const tag = note.needs_person ? approvers.filter((id) => id !== m.author.id) : [];
       await discord(env, `channels/${channel}/messages`, { method: 'POST', body: {
-        content: `${note.reply}${note.instruction && !note.needs_person ? `\n📝 จดไว้ใช้กับ${note.kind === 'caption' ? 'แคปชัน' : 'ภาพ'}ถัดไป: ${note.instruction}` : ''}${tag.length ? `\n${tag.map((id) => `<@${id}>`).join(' ')} ช่วยดูข้อนี้หน่อยค่ะ` : ''}`.slice(0, 1990),
+        content: `${note.reply}${note.instruction && !note.needs_person ? `\n📝 จดไว้ใช้กับ${note.kind === 'caption' ? 'แคปชัน' : 'ภาพ'}ถัดไป${scope === 'product' ? ` ของ ${ref.code}` : 'ทุกรุ่น'}: ${note.instruction}` : ''}${stopped.text ? `\n${stopped.text}` : ''}${tag.length ? `\n${tag.map((id) => `<@${id}>`).join(' ')} ช่วยดูข้อนี้หน่อยค่ะ` : ''}`.slice(0, 1990),
         message_reference: { message_id: m.id, fail_if_not_exists: false }, allowed_mentions: { users: tag, replied_user: false },
       } });
       out.answered++;
     }
   }
   return out;
+}
+
+/**
+ * The real TeamStop for a Worker env: on only with the autopilot switch `teamstop` and no kill switch; pausing goes
+ * through Meta (the mock in dev), patches the cached entity and leaves an audit row.
+ */
+export async function teamStopFor(env: any): Promise<TeamStop> {
+  const [{ loadAutopilot }, { loadSettings, audit }, { patchCachedEntity }] = await Promise.all([import('./autopilot.ts'), import('./db.ts'), import('./metadata.ts')]);
+  // Can't read the switches → off (the reply only says what it would do); never throws.
+  const on = await Promise.all([loadAutopilot(env.DB), loadSettings(env.DB)]).then(([ap, st]) => ap.teamstop && !st.kill_switch).catch(() => false);
+  return {
+    on,
+    pause: async (campaignId) => {
+      const meta = env.DEV_MOCK_META === 'true'
+        ? new (await import('./mock.ts')).MockMeta(env.DB)
+        : new (await import('../../ads-engine/src/meta.ts')).MetaClient(env.META_ACCESS_TOKEN, env.META_AD_ACCOUNT_ID, env.META_API_VERSION);
+      await meta.setStatus(campaignId, 'PAUSED');
+      await patchCachedEntity(env.DB, campaignId, { status: 'PAUSED' }).catch(() => null);
+      await audit(env.DB, 'teamstop', 'entity.status', campaignId, { status: 'PAUSED', why: 'ทีมตอบใน Discord ว่าไม่ผ่าน' });
+    },
+  };
 }

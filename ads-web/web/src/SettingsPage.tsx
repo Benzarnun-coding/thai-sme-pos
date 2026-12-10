@@ -430,7 +430,7 @@ function OpenAiKeyCard() {
 /** Autopilot (worker/autopilot.ts): which Discord questions the system answers itself. */
 function AutopilotCard() {
   const { toast } = useUi();
-  type Ap = { grok: boolean; dup: boolean; cap: boolean; botkb: boolean; stage: boolean; brain: boolean };
+  type Ap = { grok: boolean; dup: boolean; cap: boolean; botkb: boolean; stage: boolean; brain: boolean; teamstop: boolean };
   const [ap, setAp] = useState<Ap | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => { fetch('/api/autopilot').then((r) => r.json()).then(setAp).catch(() => setAp(null)); }, []);
@@ -449,6 +449,7 @@ function AutopilotCard() {
     ['cap', 'ขยายเพดานงบรวมเอง', 'ทุกวันจันทร์ ถ้า MER จริง 7 วัน ≥ เกณฑ์ในเป้า → +% ตามเป้า'],
     ['stage', 'ใส่กลุ่มทดลองให้แคมใหม่เอง', 'แคมที่เปิดใหม่และยังไม่มีกลุ่ม → กลุ่มทดลอง (experiment) ให้กฎดูแล · แคมที่ไม่มีกลุ่มอยู่ก่อนเปิดสวิตช์นี้ ไม่ถูกแตะ'],
     ['brain', 'สมองกลางปรับเอง (ทุกจันทร์)', 'ดัน/พักกลุ่มสินค้าในงานแอดทดสอบ · ปรับเกณฑ์ขยายงบ (MER 3.4–4.4) งบแอดทดสอบ (50–150) ภาพต่อวัน (6–12) · ปิด = วิเคราะห์และเสนออย่างเดียว · ดูที่ /brain'],
+    ['teamstop', 'หยุดแอดเมื่อทีมบอกว่าไม่ผ่าน', 'ตอบโพสต์ "ระบบเปิดโพสต์ใหม่เอง" ใน Discord ว่าภาพ/แคปชันไม่ผ่าน → หยุดแคม (Grok) ชุดนั้นทันที · ปิด = บอทตอบว่าจะหยุดชุดไหน แต่ยังไม่หยุด'],
     ['botkb', 'คลังคำตอบบอทอนุมัติเอง', 'คำตอบใหม่ที่ AI เสนอ (จันทร์/พฤหัส) เข้าคลังและ Google Doc ของบอทเลย'],
   ];
   return (

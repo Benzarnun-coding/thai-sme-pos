@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { forBot, inboxStep, parseNote, teamInstructions, type DiscordMsg } from './teamInbox.ts';
+import { family, forBot, inboxStep, parseNote, postRef, teamInstructions, type DiscordMsg } from './teamInbox.ts';
 import { sqliteD1 } from './sqliteD1.ts';
 
 const BOT = '999';
+const mig = (f: string) => readFileSync(new URL(`../migrations/${f}`, import.meta.url).pathname, 'utf8');
+const SCHEMA = `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE grok_ads (set_id INTEGER PRIMARY KEY, code TEXT NOT NULL, status TEXT NOT NULL, campaign_id TEXT);
+${mig('0078_team_notes.sql')}\n${mig('0083_team_notes_scope.sql')}`;
 const msg = (id: string, over: Partial<DiscordMsg> = {}): DiscordMsg => ({ id, content: 'ข้อความ', author: { id: '1', username: 'maxpollawat' }, timestamp: '2026-11-30T09:42:00.000Z', ...over });
 
 test('only replies to the bot or mentions of it, never the bot itself or empty texts', () => {
@@ -20,13 +24,12 @@ test('only replies to the bot or mentions of it, never the bot itself or empty t
 });
 
 test('a broken answer from the AI still acknowledges and asks a person', () => {
-  assert.deepEqual(parseNote('ไม่ใช่ JSON'), { kind: 'other', instruction: '', reply: 'รับทราบค่ะ 🙏 ส่งต่อให้คุณเบ้นดูนะคะ', needs_person: true });
+  assert.deepEqual(parseNote('ไม่ใช่ JSON'), { kind: 'other', instruction: '', reply: 'รับทราบค่ะ 🙏 ส่งต่อให้คุณเบ้นดูนะคะ', needs_person: true, scope: 'product', verdict: '' });
   assert.equal(parseNote('{"kind":"image","instruction":"โชว์ 3 สี","reply":"รับทราบค่ะ","needs_person":false}').kind, 'image');
 });
 
 test('Max\'s 3-colour reply: answered in the thread, remembered, and given to the next picture prompt', async () => {
-  const schema = readFileSync(new URL('../migrations/0078_team_notes.sql', import.meta.url).pathname, 'utf8');
-  const { d1 } = sqliteD1(`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);\n${schema}`);
+  const { d1 } = sqliteD1(SCHEMA);
   const now = new Date('2026-11-30T09:50:00.000Z');
   const posts: any[] = [];
   const orig = globalThis.fetch;
@@ -57,4 +60,63 @@ test('Max\'s 3-colour reply: answered in the thread, remembered, and given to th
 test('a picture or caption request never tags anyone, even if the AI says a person should look', () => {
   assert.equal(parseNote('{"kind":"image","instruction":"3 สี","reply":"รับทราบค่ะ","needs_person":true}').needs_person, false);
   assert.equal(parseNote('{"kind":"ads","instruction":"","reply":"รับทราบค่ะ","needs_person":true}').needs_person, true);
+});
+
+test('a bot post names its product and set; families group colours of one model', () => {
+  assert.deepEqual(postRef('🆕 **ระบบเปิดโพสต์ใหม่เอง** — 501/1 ชุด#89 (Grok) <@1>\nเปิดแล้ว: แคม "โพสต์ผี : 50…'), { code: '501/1', set_id: 89 });
+  assert.deepEqual(postRef('สรุปรายวัน'), { code: '', set_id: null });
+  assert.equal(family('501/3'), family('501/1'));
+  assert.equal(family('Ni9-5'), 'ni9');
+  assert.notEqual(family('501/1'), family('5011'));
+});
+
+// Max 2026-12-10, five "(Grok)" posts turned down: each note stays with its product, general lessons go everywhere,
+// and a "ไม่ผ่าน" on a running ad only says what it would do until the switch is on.
+async function maxRejects(stop?: { on: boolean; pause: (id: string) => Promise<void> }) {
+  const { d1 } = sqliteD1(SCHEMA);
+  await d1.prepare(`INSERT INTO grok_ads (set_id, code, status, campaign_id) VALUES (89, '501/1', 'running', 'c89'), (90, '444/1', 'done', 'c90')`).run();
+  const posts: any[] = [];
+  const orig = globalThis.fetch;
+  globalThis.fetch = (async (u: any, init: any) => {
+    const url = String(u);
+    if (url.endsWith('users/@me')) return new Response(JSON.stringify({ id: BOT }));
+    if (url.includes('/messages?')) return new Response(JSON.stringify(url.includes('/c1/') ? [
+      msg('200', { content: 'ภาพนี้พื้นหลังเข้มไป กางเกงไม่เด่น ไม่ผ่าน', referenced_message: { id: '89', author: { id: BOT }, content: '🆕 **ระบบเปิดโพสต์ใหม่เอง** — 501/1 ชุด#89 (Grok)' } }),
+      msg('201', { content: 'ไม่เห็นลายกระเป๋าหลัง ไม่ผ่าน', timestamp: '2026-11-30T09:43:00.000Z', referenced_message: { id: '90', author: { id: BOT }, content: '🆕 **ระบบเปิดโพสต์ใหม่เอง** — 444/1 ชุด#90 (Grok)' } }),
+    ] : []));
+    if (init?.method === 'POST') { posts.push(JSON.parse(init.body)); return new Response('{}'); }
+    return new Response('[]');
+  }) as typeof fetch;
+  const ask = async (_s: string, content: any) => ({ text: String(content[0].text).includes('พื้นหลัง')
+    ? '{"kind":"image","instruction":"พื้นหลังสว่าง กางเกงเด่น","reply":"รับทราบค่ะ","needs_person":false,"scope":"all","verdict":"reject"}'
+    : '{"kind":"image","instruction":"ต้องเห็นลายกระเป๋าหลังใบโพธิ์","reply":"รับทราบค่ะ","needs_person":false,"scope":"product","verdict":"reject"}' });
+  const env = { DB: d1, DISCORD_BOT_TOKEN: 't', DISCORD_CHANNEL_ID: 'c1', ANTHROPIC_API_KEY: 'k' };
+  try { await inboxStep(env, ask, { now: new Date('2026-11-30T09:50:00.000Z'), stop }); } finally { globalThis.fetch = orig; }
+  return { d1, posts };
+}
+
+test('team notes: per product, general lessons for all', async () => {
+  const { d1, posts } = await maxRejects();
+  assert.match(posts[1].content, /ภาพถัดไป ของ 444\/1: ต้องเห็นลายกระเป๋าหลัง/);
+  assert.match(posts[0].content, /ภาพถัดไปทุกรุ่น: พื้นหลังสว่าง/);
+  const for444 = await teamInstructions(d1, 'image', '444/3');
+  assert.match(for444, /ลายกระเป๋าหลังใบโพธิ์ .*จากโพสต์ 444\/1/);
+  assert.match(for444, /พื้นหลังสว่าง/);
+  const for501 = await teamInstructions(d1, 'image', '501/1');
+  assert.doesNotMatch(for501, /ใบโพธิ์/);
+  assert.match(for501, /พื้นหลังสว่าง/);
+  assert.doesNotMatch(await teamInstructions(d1, 'image'), /ใบโพธิ์/);
+});
+
+test('a rejected running post: switch off says what it would do, switch on pauses it', async () => {
+  const off = await maxRejects({ on: false, pause: async () => { throw new Error('must not pause'); } });
+  assert.match(off.posts[0].content, /🧪 แคม ชุด#89 ยังวิ่งอยู่/);
+  assert.doesNotMatch(off.posts[1].content, /ชุด#90/); // already finished: nothing to stop
+  assert.equal((await off.d1.prepare(`SELECT status FROM grok_ads WHERE set_id = 89`).first<{ status: string }>())!.status, 'running');
+  assert.equal((await off.d1.prepare(`SELECT stopped FROM team_notes WHERE id = '200'`).first<{ stopped: string }>())!.stopped, 'dry');
+  const paused: string[] = [];
+  const on = await maxRejects({ on: true, pause: async (id) => { paused.push(id); } });
+  assert.deepEqual(paused, ['c89']);
+  assert.match(on.posts[0].content, /⏸ หยุดแคม ชุด#89 \(501\/1\) แล้วค่ะ/);
+  assert.equal((await on.d1.prepare(`SELECT status FROM grok_ads WHERE set_id = 89`).first<{ status: string }>())!.status, 'done');
 });

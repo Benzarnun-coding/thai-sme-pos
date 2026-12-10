@@ -263,7 +263,7 @@ export async function realImageLessons(db: D1Database): Promise<string> {
 
 /** Everything the caption agent is told, so a judge can see why a caption came out the way it did. */
 export async function captionPrompt(db: D1Database, product: StudioProduct, n: number, use?: Playbook): Promise<{ system: string; user: string; playbook_id: number | null }> {
-  const [playbook, examples, gold, proven, voice, real, team] = await Promise.all([use ?? currentPlaybook(db), listExamples(db), goldCaptions(db), provenPosts(db).catch(() => []), customerVoice(db).catch(() => ''), realCaptionLessons(db), teamInstructions(db, 'caption')]);
+  const [playbook, examples, gold, proven, voice, real, team] = await Promise.all([use ?? currentPlaybook(db), listExamples(db), goldCaptions(db), provenPosts(db).catch(() => []), customerVoice(db).catch(() => ''), realCaptionLessons(db), teamInstructions(db, 'caption', product.code)]);
   const liked = examples.filter((e) => e.liked).slice(0, 10), disliked = examples.filter((e) => !e.liked).slice(0, 10);
   const system = [
     'คุณเขียนแคปชันโพสต์ขายยีนส์ให้ร้าน PK Jeans (ขายผ่านแชท Facebook ลูกค้าไทย) ตามคู่มือและตัวอย่างด้านล่างอย่างเคร่งครัด',
@@ -398,7 +398,7 @@ export async function imagePrompt(db: D1Database, code: string, styleId: number)
     product.promo ? `ราคาบนภาพ (ตัวใหญ่ อ่านง่าย ตัวเลขเหลือง/ทองบนพื้นแดงหรือดำ ต้องตรงทุกตัวอักษร): "${product.promo}"` : 'ราคา: ใช้ราคาตามที่ร้านแจ้งเท่านั้น ถ้าไม่มีให้เว้นที่ไว้',
     'ไม่มีลายน้ำ ไม่มีโลโก้แบรนด์อื่น ห้ามอีโมจิไฟ 🔥',
     // What the team said to the bot in Discord (teamInbox.ts), newest first.
-    await teamInstructions(db, 'image'),
+    await teamInstructions(db, 'image', product.code),
   ].filter(Boolean).join('\n');
 }
 

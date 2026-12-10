@@ -76,7 +76,7 @@ import * as autopilot from './autopilot.ts';
 import { retryMetaLimit } from './metaRetry.ts';
 import { findIssues, gatherFacts, watchMessage } from './watchdog.ts';
 import { digestText, gatherDigest } from './adsDigest.ts';
-import { inboxStep } from './teamInbox.ts';
+import { inboxStep, teamStopFor } from './teamInbox.ts';
 import * as brain from './brain.ts';
 import { shadowStats, shadowStep } from './noteShadow.ts';
 import { closeCase as closeBillCase, keyMatches, readClose, recentClosed } from './caseDone.ts';
@@ -491,7 +491,7 @@ async function studioCron(env: Env, limit = 2): Promise<void> {
   if (sets.length) await audit(env.DB, 'ai', 'studio.autosets', 'creative_sets', sets);
   await grokAds.proposeStep(env, cfg, limit).catch((err) => console.error('grok propose', err));
   // The team's replies to the bot in Discord, in case no webhook delivery came (teamInbox.ts).
-  await inboxStep(env as any, (system, content) => studio.askClaude(env, system, content, 800, 'low')).catch((err) => console.error('team inbox', err));
+  await inboxStep(env as any, (system, content) => studio.askClaude(env, system, content, 800, 'low'), { stop: await teamStopFor(env) }).catch((err) => console.error('team inbox', err));
   await autoGrok(env).catch(async (err) => { await audit(env.DB, 'autopilot', 'grokad.auto.error', 'grok_ads', { error: String(err?.message ?? err) }); });
   // New "(Grok)" campaigns (ours and hand-made) into the "experiment" stage: the scale up / down rules take them from here.
   // Campaigns a rule (or a person) switched off free their test slot.
@@ -1467,7 +1467,7 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   if (path === '/api/team-notes' && method === 'GET') return json({ notes: (await env.DB.prepare('SELECT * FROM team_notes ORDER BY at DESC LIMIT 50').all()).results });
   if (path === '/api/team-inbox/run' && method === 'POST') {
     if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
-    return json(await inboxStep(env as any, (system, content) => studio.askClaude(env, system, content, 800, 'low'), { force: true }).catch((err) => { throw new BadRequest(err?.message ?? String(err)); }));
+    return json(await inboxStep(env as any, (system, content) => studio.askClaude(env, system, content, 800, 'low'), { force: true, stop: await teamStopFor(env) }).catch((err) => { throw new BadRequest(err?.message ?? String(err)); }));
   }
   if ((m = /^\/api\/team-notes\/(\d+)\/off$/.exec(path)) && method === 'POST') { await env.DB.prepare('UPDATE team_notes SET active = 0 WHERE id = ?').bind(m[1]).run(); await audit(env.DB, user, 'team_note.off', m[1], {}); return json({ ok: true }); }
   // Daily ads digest: preview (nothing posted) / post now (owners).
