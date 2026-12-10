@@ -197,8 +197,8 @@ export async function redoTasks(db: D1Database): Promise<{ code: string; key: st
 // has to say what to change so the next picture is made from it) ----
 
 /** The form Discord opens on ❌: one required box. */
-export function rejectModal(setId: number | string) {
-  return { custom_id: `grokno:${setId}`, title: `ไม่ลง ชุด#${setId} — ต้องแก้อะไร`.slice(0, 45), components: [{ type: 1, components: [
+export function rejectModal(setId: number | string, prefix: 'grokno' | 'grokrevno' = 'grokno') {
+  return { custom_id: `${prefix}:${setId}`, title: `${prefix === 'grokno' ? 'ไม่ลง' : 'หยุด'} ชุด#${setId} — ต้องแก้อะไร`.slice(0, 45), components: [{ type: 1, components: [
     { type: 4, custom_id: 'fix', style: 2, label: 'ต้องแก้อะไร (ระบบจะทำภาพใหม่ตามนี้)', required: true, min_length: 3, max_length: 600, placeholder: 'เช่น สีกรมในภาพอ่อนไป ของจริงเข้มกว่า · ตัวหนังสือราคาเล็ก · ขอนายแบบยืนเต็มตัว' },
   ] }] };
 }
@@ -221,4 +221,16 @@ export async function refineReject(db: D1Database, ask: (system: string, content
   const n = await readNote(ask, { id, content: text, author: { id: '', username: who }, referenced_message: { id: '', author: { id: '' }, content: post }, timestamp: '' });
   if (!n.instruction) return;
   await db.prepare('UPDATE team_notes SET kind = ?2, instruction = ?3, scope = ?4 WHERE id = ?1').bind(id, n.kind === 'caption' ? 'caption' : 'image', n.instruction, n.scope).run();
+}
+
+/**
+ * The look back at posts the system launched before Max approved each one (Benz 2026-12-10): a "ไม่ผ่าน" on a running
+ * post keeps the reason like saveReject and returns the campaign to pause. Null = the post is no longer running.
+ */
+export async function saveStopNote(db: D1Database, x: { id: string; channel: string; set_id: number; who: string; text: string; at: string }): Promise<{ code: string; campaign_id: string } | null> {
+  const g = await db.prepare(`SELECT code, campaign_id FROM grok_ads WHERE set_id = ?1 AND status = 'running' AND campaign_id IS NOT NULL`).bind(x.set_id).first<{ code: string; campaign_id: string }>();
+  if (!g) return null;
+  await db.prepare(`INSERT INTO team_notes (id, channel, author, text, kind, instruction, reply, needs_person, at, active, code, set_id, scope, verdict) VALUES (?1, ?2, ?3, ?4, 'image', ?4, '', 0, ?5, 1, ?6, ?7, 'product', 'reject') ON CONFLICT (id) DO NOTHING`)
+    .bind(x.id, x.channel, x.who, x.text.slice(0, 2000), x.at, g.code, x.set_id).run();
+  return g;
 }

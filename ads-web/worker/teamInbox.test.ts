@@ -157,3 +157,13 @@ test('saveReject: a "no" with its reason closes the proposal once and becomes th
   assert.match(await teamInstructions(d1, 'image', 'D02'), /สีกรมอ่อนไป/);
   assert.equal((await saveReject(d1, { ...x, id: 'i2' })).ok, false); // a second press decides nothing
 });
+
+test('saveStopNote: a "ไม่ผ่าน" on a running post keeps the reason and names the campaign to pause; nothing for one not running', async () => {
+  const { saveStopNote } = await import('./teamInbox.ts');
+  const { d1 } = sqliteD1(`${SCHEMA}\nCREATE TABLE creative_candidates (id INTEGER PRIMARY KEY, code TEXT, created_by TEXT, created_at TEXT);`);
+  await d1.prepare(`INSERT INTO grok_ads (set_id, code, status, campaign_id) VALUES (98, '500/1', 'running', 'c98'), (16, '801/3', 'failed', NULL)`).run();
+  const x = { id: 'r1', channel: 'c1', set_id: 98, who: 'max', text: 'ราคาบนภาพผิด', at: new Date().toISOString() };
+  assert.deepEqual({ ...(await saveStopNote(d1, x)) }, { code: '500/1', campaign_id: 'c98' });
+  assert.deepEqual((await redoTasks(d1)).map((t) => t.code), ['500/1']);
+  assert.equal(await saveStopNote(d1, { ...x, id: 'r2', set_id: 16 }), null);
+});

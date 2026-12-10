@@ -336,6 +336,51 @@ export async function proposeStep(env: ProposeEnv, cfg: StudioAds, limit = 2): P
   return n;
 }
 
+export const reviewButtons = (setId: number) => [{ type: 1, components: [
+  { type: 2, style: 3, label: '✅ ผ่าน ให้วิ่งต่อ', custom_id: `grokrev:${setId}:ok` },
+  { type: 2, style: 4, label: '❌ ไม่ผ่าน หยุดแอด', custom_id: `grokrev:${setId}:no` },
+] }];
+
+export function reviewText(s: { id: number; code: string; caption_text: string; campaign_name: string | null; launched_at: string | null }, mention: string): string {
+  return [
+    `🔎 ${mention ? `${mention} ` : ''}**ย้อนตรวจโพสต์ที่ระบบลงเอง** สินค้า **${s.code}** ชุด#${s.id} (Grok) — กำลังวิ่งอยู่${s.launched_at ? ` ตั้งแต่ ${s.launched_at.slice(0, 16).replace('T', ' ')} UTC` : ''}`,
+    s.campaign_name ? `แคม "${s.campaign_name}"` : '',
+    'กด ✅ ถ้าให้วิ่งต่อ · กด ❌ ถ้าไม่ผ่าน: ระบบจะหยุดแอดนี้ และทำภาพใหม่ตามที่พิมพ์บอก',
+    '**แคปชัน:**', s.caption_text.slice(0, 1200),
+  ].filter(Boolean).join('\n').slice(0, 1990);
+}
+
+/**
+ * Running "(Grok)" posts launched since `since` that nobody was asked about yet: one message each in
+ * #studio-training with the picture and the two buttons. `review_msg` in the audit keeps it to once per post.
+ */
+export async function askReview(env: ProposeEnv, since: string, limit = 4): Promise<{ posted: number[]; left: number }> {
+  if (!env.DISCORD_BOT_TOKEN || !env.DISCORD_STUDIO_CHANNEL_ID) return { posted: [], left: 0 };
+  const { results } = await env.DB.prepare(
+    `SELECT g.set_id AS id, g.code, g.launched_at, s.caption_text, s.image_id, NULL AS campaign_name
+     FROM grok_ads g JOIN creative_sets s ON s.id = g.set_id
+     WHERE g.status = 'running' AND g.launched_at >= ?1
+       AND NOT EXISTS (SELECT 1 FROM audit a WHERE a.action = 'grokad.review_asked' AND a.target = CAST(g.set_id AS TEXT))
+     ORDER BY g.launched_at`,
+  ).bind(since).all<{ id: number; code: string; launched_at: string | null; caption_text: string; image_id: number; campaign_name: string | null }>();
+  const ids = (env.DISCORD_DECIDER_IDS ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  const posted: number[] = [];
+  for (const s of results.slice(0, limit)) {
+    const img = await env.DB.prepare('SELECT full, mime FROM creative_candidates WHERE id = ?1').bind(s.image_id).first<{ full: ArrayBuffer | number[] | null; mime: string | null }>();
+    const form = new FormData();
+    // Only the first message of a batch tags: twenty tags in a row would be noise.
+    const mention = posted.length ? '' : ids.map((id) => `<@${id}>`).join(' ');
+    form.set('payload_json', JSON.stringify({ content: reviewText(s, mention), components: reviewButtons(s.id), allowed_mentions: { users: mention ? ids : [] } }));
+    if (img?.full) form.set('files[0]', new Blob([img.full instanceof ArrayBuffer ? img.full : Uint8Array.from(img.full)], { type: img.mime || 'image/jpeg' }), `set-${s.id}.jpg`);
+    const res = await fetch(`https://discord.com/api/v10/channels/${env.DISCORD_STUDIO_CHANNEL_ID}/messages`, { method: 'POST', headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}` }, body: form });
+    if (!res.ok) { console.error('grok review post', res.status, await res.text()); break; }
+    const msg = (await res.json()) as { id: string };
+    await env.DB.prepare(`INSERT INTO audit (at, actor, action, target, detail) VALUES (?1, 'ai', 'grokad.review_asked', ?2, ?3)`).bind(new Date().toISOString(), String(s.id), JSON.stringify({ message_id: msg.id })).run();
+    posted.push(s.id);
+  }
+  return { posted, left: results.length - posted.length };
+}
+
 /**
  * The test campaign's name. The copy takes the template campaign's name, which carries that campaign's promo
  * ("ni9 ผ้าสี 3ตัว499 ฿400"), but the test ad sells the product's promo of today (`product_notes.promo`): on 2026-11-30

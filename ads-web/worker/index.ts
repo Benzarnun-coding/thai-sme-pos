@@ -78,7 +78,7 @@ import * as autopilot from './autopilot.ts';
 import { retryMetaLimit } from './metaRetry.ts';
 import { findIssues, gatherFacts, watchMessage } from './watchdog.ts';
 import { digestText, gatherDigest } from './adsDigest.ts';
-import { inboxStep, redoTasks, refineReject, rejectModal, saveReject, teamStopFor } from './teamInbox.ts';
+import { inboxStep, redoTasks, refineReject, rejectModal, saveReject, saveStopNote, teamStopFor } from './teamInbox.ts';
 import * as brain from './brain.ts';
 import { shadowStats, shadowStep } from './noteShadow.ts';
 import { closeCase as closeBillCase, keyMatches, readClose, recentClosed } from './caseDone.ts';
@@ -395,6 +395,34 @@ async function autoDup(env: Env): Promise<void> {
 }
 
 const grokRetryButtons = (setId: string | number) => [{ type: 1, components: [{ type: 2, style: 1, label: '🔁 ลองใหม่', custom_id: `grokad:${setId}:yes` }, { type: 2, style: 4, label: '❌ ไม่ลง', custom_id: `grokad:${setId}:no` }] }];
+
+/** ❌ on a look-back post: the reason is kept, the campaign paused (a cut: allowed with the kill switch on too). */
+async function grokRevNoSubmit(i: any, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const who = i.member?.user?.global_name || i.member?.user?.username || i.user?.username || 'ไม่ทราบชื่อ';
+  const userId = String(i.member?.user?.id ?? i.user?.id ?? '');
+  const approvers = idList(env.DISCORD_APPROVER_IDS);
+  if (approvers.length && !approvers.includes(userId)) return json({ type: 4, data: { content: 'ปุ่มนี้ให้กดได้เฉพาะคุณแม็กซ์กับคุณเบ้นนะคะ 🙏', flags: 64 } });
+  const setId = Number(String(i.data.custom_id).slice(10));
+  const fix = (modalValues(i.data).fix ?? '').trim();
+  const post = String(i.message?.content ?? '');
+  const messageId = String(i.message?.id ?? '');
+  const g = await saveStopNote(env.DB, { id: String(i.id), channel: String(i.channel_id ?? ''), set_id: setId, who, text: fix, at: new Date().toISOString() });
+  if (!g) return json({ type: 7, data: { content: `${post}\nℹ️ แอดนี้ไม่ได้วิ่งอยู่แล้วค่ะ`.slice(0, 2000), components: [] } });
+  await audit(env.DB, `discord:${who}`, 'grokad.review_no', String(setId), { fix });
+  const head = `${post}\n❌ **ไม่ผ่าน** — ${who}\n📝 ให้แก้: ${fix}`;
+  ctx.waitUntil((async () => {
+    const stop = await teamStopFor(env);
+    try {
+      await stop.pause(g.campaign_id);
+      await env.DB.prepare(`UPDATE grok_ads SET status = 'done' WHERE set_id = ?1`).bind(setId).run();
+      await editStudioMessage(env, messageId, `${head}\n⏸ หยุดแคมนี้แล้วค่ะ · 🔁 ระบบจะทำภาพใหม่ของ ${g.code} ตามนี้ แล้วส่งมาให้กดอนุมัติก่อนลง`);
+    } catch (err: any) {
+      await editStudioMessage(env, messageId, `${head}\n⚠️ หยุดแคมไม่สำเร็จ (${String(err?.message ?? err).slice(0, 120)}) กดใหม่ได้ค่ะ`, grokAds.reviewButtons(setId));
+    }
+    if (env.ANTHROPIC_API_KEY) await refineReject(env.DB, (system, content) => studio.askClaude(env, system, content, 800, 'low'), String(i.id), who, fix, post).catch(() => null);
+  })());
+  return json({ type: 7, data: { content: `${head}\n⏳ กำลังหยุดแอด…`.slice(0, 2000), components: [] } });
+}
 
 /** The "ต้องแก้อะไร" form of ❌: the proposal is closed, the reason kept for the next picture of that product. */
 async function grokNoSubmit(i: any, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -1706,6 +1734,14 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     const staged = await grokAds.stageGrok(env.DB);
     if (staged.length) await audit(env.DB, user, 'grokad.staged', 'campaigns', staged);
     return json({ adopted, staged, all: await grokAds.listExternal(env.DB) });
+  }
+  // Posts the system launched by itself since a time, sent to #studio-training for a look back (4 per call).
+  if (path === '/api/studio/review-running' && method === 'POST') {
+    const b = await req.json().catch(() => ({})) as { since?: string };
+    const since = /^\d{4}-\d{2}-\d{2}T/.test(String(b.since ?? '')) ? String(b.since) : new Date(Date.now() - 86_400_000).toISOString();
+    const out = await grokAds.askReview(env, since, 4);
+    await audit(env.DB, user, 'grokad.review_batch', 'grok_ads', out);
+    return json(out);
   }
   if (path === '/api/studio/sets/run' && method === 'POST') { await studioCron(env, 6); return json({ ok: true, grok_ads: await grokAds.listGrokAds(env.DB) }); }
   if (path === '/api/studio/trial/stop' && method === 'POST') { await trial.stopTrial(env.DB); await audit(env.DB, user, 'studio.trial.stop', 'playbook', {}); return json({ ok: true }); }
@@ -3292,6 +3328,7 @@ async function discordInteraction(req: Request, env: Env, ctx: ExecutionContext)
   // "✏️ แก้/อธิบายเพิ่ม" form sent back (botKb.ts kbModal).
   if (i.type === 5 && String(i.data?.custom_id ?? '').startsWith('kbform:')) return kbFormSubmit(i, env, ctx);
   if (i.type === 5 && String(i.data?.custom_id ?? '').startsWith('grokno:')) return grokNoSubmit(i, env, ctx);
+  if (i.type === 5 && String(i.data?.custom_id ?? '').startsWith('grokrevno:')) return grokRevNoSubmit(i, env, ctx);
   if (i.type !== 3) return json({ type: 4, data: { content: 'ยังไม่รองรับคำสั่งนี้', flags: 64 } });
   // The bot works in one channel only: a press from anywhere else is refused (only the presser sees the reply).
   const svc = String(i.data?.custom_id ?? '').startsWith('svcdone:');
@@ -3304,6 +3341,14 @@ async function discordInteraction(req: Request, env: Env, ctx: ExecutionContext)
   // Answer-bank decisions (✅ ใส่คลัง / ✏️ แก้ / ❌ ไม่ใช้): approvers + the bot updaters (Fear, Benz 2026-11-09).
   const kbDeciders = [...approvers, ...idList(env.DISCORD_KB_UPDATER_IDS)];
   if (verb0 === 'grokad') return grokAdPress(i, env, ctx, who, userId, approvers);
+  // The look back at posts launched before each one needed a press (grokAds.askReview).
+  if (verb0 === 'grokrev') {
+    if (approvers.length && !approvers.includes(userId)) return json({ type: 4, data: { content: `ปุ่มนี้ให้กดได้เฉพาะคุณแม็กซ์กับคุณเบ้นนะคะ 🙏 (Discord ID ของคุณ: ${userId})`, flags: 64 } });
+    const [, setId, choice] = String(i.data?.custom_id ?? '').split(':');
+    if (choice === 'no') return json({ type: 9, data: rejectModal(setId, 'grokrevno') });
+    await audit(env.DB, `discord:${who}`, 'grokad.review_ok', setId, {});
+    return json({ type: 7, data: { content: `${String(i.message?.content ?? '')}\n✅ **ผ่าน ให้วิ่งต่อ** — ${who}`.slice(0, 2000), components: [] } });
+  }
   if (verb0 === 'kbapplied') {
     const allowed = [...approvers, ...idList(env.DISCORD_KB_UPDATER_IDS)];
     if (allowed.length && !allowed.includes(userId)) return json({ type: 4, data: { content: `ปุ่มนี้สำหรับคนอัปเดตบอทค่ะ 🙏 (Discord ID ของคุณ: ${userId})`, flags: 64 } });
