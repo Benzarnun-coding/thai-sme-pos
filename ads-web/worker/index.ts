@@ -308,20 +308,30 @@ async function watchdog(env: Env, opts: { post?: 'issues' | 'always' | 'never' }
   return { issues, posted, facts };
 }
 
-/** Autopilot: launch the oldest open "(Grok)" proposal (one per hourly run: ≈ 8 Meta calls) and say so in Discord. */
+/** Up to this many "(Grok)" proposals launched per hourly run (≈ 8 Meta calls each). Benz 2026-12-10: 20 pictures a day
+ * but one launch an hour left 17 waiting ("รูปเยอะแยะไม่เห็น ads มันจะเปิดเพิ่มให้เลย"). The first failure ends the run;
+ * a failed or half-done one is picked up again after 30 minutes (nextGrok). */
+const AUTO_GROK_PER_RUN = 3;
+
+/** Autopilot: launch the oldest open "(Grok)" proposals and say so in Discord. */
 async function autoGrok(env: Env): Promise<void> {
+  for (let i = 0; i < AUTO_GROK_PER_RUN; i++) if (!(await autoGrokOne(env))) return;
+}
+
+/** One launch; false = nothing launched (none waiting, switched off, or it failed), so the run stops. */
+async function autoGrokOne(env: Env): Promise<boolean> {
   const ap = await autopilot.loadAutopilot(env.DB);
-  if (!ap.grok || (await loadSettings(env.DB)).kill_switch) return;
+  if (!ap.grok || (await loadSettings(env.DB)).kill_switch) return false;
   const next = await autopilot.nextGrok(env.DB);
-  if (!next) return;
+  if (!next) return false;
   const out = await claimAndLaunchGrok(env, next.set_id, autopilot.AUTO_WHO);
-  if (!out.claimed) return;
+  if (!out.claimed) return false;
   const g = await env.DB.prepare(`SELECT code, message_id FROM grok_ads WHERE set_id = ?1`).bind(next.set_id).first<{ code: string; message_id: string | null }>();
   if (!out.r.ok) {
     // A failure stays in #studio-training with a retry button (and goes into the watchdog's list).
     if (env.DISCORD_BOT_TOKEN) await postBot({ ...env, DISCORD_CHAT_CHANNEL_ID: env.DISCORD_STUDIO_CHANNEL_ID || env.DISCORD_CHAT_CHANNEL_ID },
       { content: `🤖 ออโต้ลงแอดทดสอบ (Grok) ${g?.code ?? ''} ชุด#${next.set_id} ไม่สำเร็จ · ${out.r.text}`.slice(0, 1900), components: grokRetryButtons(next.set_id) }).catch(() => null);
-    return;
+    return false;
   }
   // The proposal keeps its picture and caption; only its buttons go (nobody needs to press).
   if (g?.message_id && env.DISCORD_BOT_TOKEN && env.DISCORD_STUDIO_CHANNEL_ID) {
@@ -330,6 +340,7 @@ async function autoGrok(env: Env): Promise<void> {
     }).catch(() => null);
   }
   await announceNewPost(env, next.set_id, out.r.text).catch((err) => console.error('announce post', err));
+  return true;
 }
 
 /**
