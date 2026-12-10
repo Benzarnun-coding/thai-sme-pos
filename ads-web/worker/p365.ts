@@ -264,6 +264,20 @@ export function duplicateBills(orders: StoredOrder[]): { order: StoredOrder; of:
   return out;
 }
 
+/**
+ * A price no bill of ours can have (9 Dec 2026: #38015 4,790,253 for one BLADE, #38017 1,898,029 and #38018 1,967,895
+ * for one piece each, saved by the system's own fetch; the morning rules read ROAS in the hundreds on three campaigns
+ * and raised two budgets). Highest real per-piece price seen to then: ~1,300 (5,200 on a bill with no pieces read).
+ * A bill without pieces is judged on its total, so a real wholesale bill whose items weren't read still counts.
+ */
+export const ODD_PRICE_PER_PIECE = 10_000;
+export const ODD_TOTAL_NO_PIECES = 100_000;
+export function oddPriceBills<T extends Pick<StoredOrder, 'total' | 'units'>>(orders: T[]): T[] {
+  return orders.filter((o) => (o.units > 0 ? o.total / o.units > ODD_PRICE_PER_PIECE : o.total > ODD_TOTAL_NO_PIECES));
+}
+export const oddPriceWhy = (o: Pick<StoredOrder, 'total' | 'units'>) =>
+  `ราคาผิดปกติ ${Math.round(o.total).toLocaleString('th-TH')} บาท${o.units ? ` ${o.units} ตัว` : ''} — เช็กบิลใน Page365`;
+
 // ---- storage ----
 
 export async function saveOrders(db: D1Database, orders: StoredOrder[], by: string): Promise<void> {

@@ -57,7 +57,7 @@ import { hourCheck, hourCheckText } from './hourCheck.ts';
 import { syncP365Costs } from './p365Costs.ts';
 import { AUTO_BY, compareDay, DRY_KEY, fetchAction, fetchOn, LIVE_KEY, loadJob, manualFileFor, newJob, p365Deps, saveJob, setFetchOn, step as fetchJobStep, uploadedBy, type FetchJob } from './p365Fetch.ts';
 import { applyCardCorrections, CARD_REASON, cardCorrectionOn, cardCorrections } from './billCards.ts';
-import { actualByCampaign, duplicateBills, loadExcluded, loadOrders, loadUploads, normaliseOrders, orderFees, recreditDates, saveExcluded, saveOrders, type UploadedOrder } from './p365.ts';
+import { actualByCampaign, duplicateBills, loadExcluded, loadOrders, loadUploads, normaliseOrders, oddPriceBills, oddPriceWhy, orderFees, recreditDates, saveExcluded, saveOrders, type UploadedOrder } from './p365.ts';
 import { loadRepeat, repeatLine } from './repeatBuyers.ts';
 import { catalogFor, checkNotes, loadNote, loadNotes, markFill, noteDays, withCatalog } from './orderNotes.ts';
 import { applyFill, call as p365Call, findDraft, planFill, sessionStatus, P365Error } from './p365fill.ts';
@@ -2956,6 +2956,14 @@ async function ingestOrders(env: Env, ctx: ExecutionContext, list: UploadedOrder
     await saveExcluded(env.DB, excluded);
     await audit(env.DB, by, 'p365.duplicate', dups.map((d) => d.order.order_no).join(','), dups.map((d) => ({ order_no: d.order.order_no, of: d.of, total: d.order.total })));
   }
+  // A price no real bill has (p365.ts oddPriceBills): kept out, listed on the sales page, named in the day's digest.
+  const odd = oddPriceBills(read.orders).filter((o) => !excluded.some((x) => x.order_no === o.order_no));
+  if (odd.length) {
+    const at = new Date().toISOString();
+    excluded.push(...odd.map((o) => ({ order_no: o.order_no, date: o.date, total: o.total, units: o.units, why: oddPriceWhy(o), by: 'auto', at })));
+    await saveExcluded(env.DB, excluded);
+    await audit(env.DB, by, 'p365.odd_price', odd.map((o) => o.order_no).join(','), odd.map((o) => ({ order_no: o.order_no, date: o.date, total: o.total, units: o.units })));
+  }
   const drop = new Set(excluded.map((x) => x.order_no));
   const orders = read.orders.filter((o) => !drop.has(o.order_no));
   if (!orders.length) throw new IngestError('ทุกบิลในไฟล์อยู่ในรายการไม่นับ');
@@ -3089,6 +3097,9 @@ async function salesDigest(env: Env, date: string, remindIfMissing = false): Pro
   ];
   const repeat = await loadRepeat(env.DB, date).catch((err) => { console.error('repeat buyers', err); return null; });
   if (repeat) lines.push(repeatLine(repeat));
+  // Bills the system kept out of this day by itself (duplicates, impossible prices), so someone checks them in Page365.
+  const auto = (await loadExcluded(env.DB)).filter((x) => x.date === date && x.by === 'auto');
+  if (auto.length) lines.push(`⚠️ ไม่นับ ${auto.length} บิล: ${auto.map((x) => `#${x.order_no} (${x.why})`).join(' · ')} — ถ้าเป็นยอดจริง กดนับคืนได้ที่หน้ายอดขาย`);
   await pushDiscord(lines.join('\n'), env.DISCORD_WEBHOOK_URL);
 }
 

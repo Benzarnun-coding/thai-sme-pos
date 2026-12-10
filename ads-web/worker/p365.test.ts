@@ -75,6 +75,18 @@ test('duplicateBills: a wholesale bill opened twice is caught, small repeats and
   assert.equal(duplicateBills([o('1', '2026-12-03T01:00:00Z', { name_hash: 'a' }), o('2', '2026-12-03T02:00:00Z', { name_hash: 'a' })]).length, 0);
 });
 
+test('oddPriceBills: impossible prices are caught, real singles and wholesale bills are not (9 Dec 2026)', async () => {
+  const { oddPriceBills, oddPriceWhy } = await import('./p365.ts');
+  const b = (order_no: string, total: number, units: number) => ({ order_no, total, units });
+  const got = oddPriceBills([
+    b('38015', 4790253.43, 1), b('38017', 1898029, 1), b('38018', 1967895, 1), // the fetched bills of 9 Dec
+    b('1', 649, 3), b('36647', 26350.89, 75), b('36898', 5200, 0), // a 3-piece order, a wholesale bill, a bill with no pieces read
+    b('2', 150000, 0), b('3', 12000, 1), // no pieces and a six-figure total; one piece at 12,000
+  ]);
+  assert.deepEqual(got.map((o) => o.order_no), ['38015', '38017', '38018', '2', '3']);
+  assert.equal(oddPriceWhy(b('38015', 4790253.43, 1)), 'ราคาผิดปกติ 4,790,253 บาท 1 ตัว — เช็กบิลใน Page365');
+});
+
 test('a wholesale bill (no customer, ≥ 10 pieces) is never credited to an ad by hour and value (Benz 2026-12-06)', () => {
   const big = { ...order('1', '10:56', 26350.89), units: 75 };
   const orders = [big, order('2', '10:58', 649)];
