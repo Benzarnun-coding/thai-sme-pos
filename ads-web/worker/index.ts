@@ -313,7 +313,7 @@ async function watchdog(env: Env, opts: { post?: 'issues' | 'always' | 'never' }
  * a failed or half-done one is picked up again after 30 minutes (nextGrok). */
 const AUTO_GROK_PER_RUN = 6;
 /** Pictures the hourly studio run makes (was 1). */
-const IMAGES_PER_RUN = 3;
+const IMAGES_PER_RUN = 4; // 12 work-hour runs × 4 ≥ the 40/day cap (Benz 10 Dec)
 
 /** Autopilot: launch the oldest open "(Grok)" proposals and say so in Discord. */
 async function autoGrok(env: Env): Promise<void> {
