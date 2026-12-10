@@ -127,9 +127,6 @@ export async function autoStyle(db: D1Database, wanted: number | null): Promise<
   return results.find((r) => r.id === wanted)?.id ?? results.find((r) => r.refs > 0)?.id ?? results[0]?.id ?? null;
 }
 
-/** Only between 08:00 and 20:00 Bangkok: the team can look at what came in the same day. */
-export const inWorkHours = (now: Date) => { const h = (now.getUTCHours() + 7) % 24; return h >= 8 && h < 20; };
-
 /**
  * One picture per hourly run, for the first task of "งานวันนี้ของ Grok" (worker/grokTasks.ts). Stored like an
  * uploaded one (task key in `hook`, the room's prompt + the task line in `prompt`), so the AI check, the image judge,
@@ -142,7 +139,9 @@ export async function autoImage(
   deps: { prompt: (code: string, styleId: number) => Promise<string>; productName: (code: string) => Promise<string>; check: (id: number) => Promise<unknown>; photo?: Photo },
   now = new Date(),
 ): Promise<{ id: number; code: string; key: string; cost: number | null } | null> {
-  if (!env.OPENAI_API_KEY || !inWorkHours(now)) return null;
+  // Round the clock (Benz 2026-12-11: "ให้มันรันต่อไปเรื่อยๆทั้งคืน"; it was 08:00–20:00 Bangkok). Nothing launches
+  // at night: every proposal waits for a press, so the pictures just queue up for the morning. The daily cap still holds.
+  if (!env.OPENAI_API_KEY) return null;
   const s = await loadImageAi(env.DB);
   if (!s.auto || (await usedToday(env.DB, now)) >= s.max_per_day) return null;
   // The first task whose product has a real photo (2026-11-30 15:15: the first task's product had none, and every

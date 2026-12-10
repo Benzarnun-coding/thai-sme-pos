@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AUDIT_ACTION, autoImage, bkkDayStart, cleanSettings, costOf, imageAiStatus, inWorkHours, keyStatus, makeImage, removeKey, saveKey, withOpenAiKey } from './openaiImage.ts';
+import { AUDIT_ACTION, autoImage, bkkDayStart, cleanSettings, costOf, imageAiStatus, keyStatus, makeImage, removeKey, saveKey, withOpenAiKey } from './openaiImage.ts';
 import { sqliteD1 } from './sqliteD1.ts';
 
 const schema = `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -57,8 +57,7 @@ test('hourly picture: one for the first task, stored with its task key, sent wit
   const noon = new Date('2026-11-30T05:00:00Z'), night = new Date('2026-11-30T15:00:00Z');
   try {
     assert.equal(await autoImage({ DB: d1 }, tasks, deps, noon), null); // no key
-    assert.equal(await autoImage({ DB: d1, OPENAI_API_KEY: 'k' }, tasks, deps, night), null); // 22:00 Bangkok
-    const made = await autoImage({ DB: d1, OPENAI_API_KEY: 'k' }, tasks, deps, noon);
+    const made = await autoImage({ DB: d1, OPENAI_API_KEY: 'k' }, tasks, deps, night); // 22:00 Bangkok: nights too since 2026-12-11
     assert.equal(made?.code, '501/3'); assert.equal(made?.key, 'back'); assert.equal(made?.cost, 0.129);
   } finally { globalThis.fetch = orig; }
   const row = raw.prepare('SELECT code, hook, style_id, mime, created_by, prompt, product_name, length(full) n, length(thumb) t FROM creative_candidates').get() as any;
@@ -67,8 +66,6 @@ test('hourly picture: one for the first task, stored with its task key, sent wit
   assert.equal(sent.length, 1);
   assert.equal(sent[0].getAll('image[]').length, 2); // product photo + the style's one picture
   assert.equal(sent[0].get('model'), 'gpt-image-2');
-  assert.equal(inWorkHours(new Date('2026-11-30T01:00:00Z')), true); // 08:00
-  assert.equal(inWorkHours(new Date('2026-11-30T13:00:00Z')), false); // 20:00
 });
 
 test('hourly picture: stops at the daily cap and when switched off', async () => {
