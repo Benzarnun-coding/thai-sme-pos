@@ -89,7 +89,8 @@ export function pickBills(list: ListOrder[], rows: Map<number, Row>, from: strin
   const seen = new Set<number>();
   const add = (id: number, no: number) => { if (out.length < max && !seen.has(no)) { seen.add(no); out.push({ id, no }); } };
   const live = (r: Row | undefined) => !r || !r.done;
-  const fresh = list.filter((o) => o.created_at >= from);
+  // Page365 writes times with +07:00 and `from` is UTC: compare instants, not strings (10 Dec: 14:30 bills passed a 16:52 switch).
+  const fresh = list.filter((o) => after(o.created_at, from));
   for (const o of fresh) if (!rows.has(o.no)) add(o.id, o.no);
   for (const o of fresh) { const r = rows.get(o.no); if (r && live(r) && r.stage !== o.stage) add(o.id, o.no); }
   const all = [...rows.values()].filter((r) => live(r));
@@ -100,6 +101,9 @@ export function pickBills(list: ListOrder[], rows: Map<number, Row>, from: strin
   for (const r of all.filter((r) => r.sent_items && r.sent_items !== '[]' && t - Date.parse(r.created_at) < SENT_WATCH_MS && (!r.checked_at || t - Date.parse(r.checked_at) > SENT_RECHECK_MS)).sort(byCheck)) add(r.bill_id, r.bill_no);
   return out;
 }
+
+/** `iso` is at or after `from` (any time zone in either). */
+export const after = (iso: string, from: string) => Date.parse(iso) >= Date.parse(from);
 
 /** "YYYY-MM-DD" (Bangkok) of an ISO time. */
 const bkkDay = (iso: string) => new Date(Date.parse(iso) + 7 * 3_600_000).toISOString().slice(0, 10);
@@ -198,7 +202,7 @@ export async function pushStep(db: D1Database, deps: PushDeps, opts: { force?: b
     const d = await deps.get<DetailOrder | null>(`orders/${b.id}.json`).catch((err) => (/404/.test(String(err?.message)) ? null : Promise.reject(err)));
     res.read++;
     const row = rows.get(b.no);
-    if (d && d.created_at < state.from) continue; // older than the switch: left to the rounds
+    if (d && !after(d.created_at, state.from)) continue; // older than the switch: left to the rounds
     const prev: PushItem[] | null = row?.sent_items ? JSON.parse(row.sent_items) : null;
     const act = decide(prev, !!d && countsAsSale(d), pkItems(d, places));
     const stage = d?.stage ?? 'deleted';

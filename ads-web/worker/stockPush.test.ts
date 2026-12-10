@@ -55,6 +55,7 @@ test('pickBills: new first, then stage changes, retries, drafts; nothing before 
     { id: 3, no: 3, stage: 'unpaid', created_at: '2026-12-10T05:30:00Z' },
     { id: 2, no: 2, stage: 'voided', created_at: '2026-12-10T05:20:00Z' },
     { id: 1, no: 1, stage: 'unpaid', created_at: '2026-12-10T01:00:00Z' },
+    { id: 6, no: 6, stage: 'paid', created_at: '2026-12-10T08:30:00.000+07:00' }, // 01:30 UTC: before the switch, as Page365 writes it
   ];
   const row = (no: number, stage: string, extra: Partial<Row> = {}): Row => ({ bill_no: no, bill_id: no, created_at: '2026-12-10T05:00:00Z', stage, sent_items: null, checked_at: '2026-12-10T05:55:00Z', retry: 0, done: 0, ...extra });
   const rows = new Map<number, Row>([[4, row(4, 'unpaid')], [3, row(3, 'unpaid')], [2, row(2, 'unpaid', { done: 1 })], [9, row(9, 'draft')], [8, row(8, 'paid', { retry: 1 })]]);
@@ -77,7 +78,7 @@ test('pushStep: dry logs only; live holds PK, edits, gives back; the Facebook ro
 
   assert.equal((await pushStep(d1, deps, { now: at(0) })).skipped, 'ปิดอยู่');
   await savePushState(d1, 'dry', 'benz', new Date('2026-12-10T05:00:00Z'));
-  bills = [bill(10, 'draft', [item('7013-PK-NV-30')], '2026-12-10T05:10:00Z'), bill(9, 'unpaid', [item('7013-PK-NV-30')], '2026-12-10T04:00:00Z')];
+  bills = [bill(10, 'draft', [item('7013-PK-NV-30')], '2026-12-10T12:10:00.000+07:00'), bill(9, 'unpaid', [item('7013-PK-NV-30')], '2026-12-10T11:00:00.000+07:00')];
   const r = await pushStep(d1, deps, { now: at(0) });
   assert.deepEqual([r.read, r.sent, bal('7013-PK-NV-30')], [1, 1, 5], 'dry: #10 logged, stock untouched; #9 is older than the switch');
   assert.equal((await loadLog(d1))[0].action, 'open');
