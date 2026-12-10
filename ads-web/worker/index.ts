@@ -309,9 +309,9 @@ async function watchdog(env: Env, opts: { post?: 'issues' | 'always' | 'never' }
 }
 
 /** Up to this many "(Grok)" proposals launched per hourly run (≈ 8 Meta calls each). Benz 2026-12-10: 20 pictures a day
- * but one launch an hour left 17 waiting ("รูปเยอะแยะไม่เห็น ads มันจะเปิดเพิ่มให้เลย"). The first failure ends the run;
+ * but one launch an hour left 17 waiting ("รูปเยอะแยะไม่เห็น ads มันจะเปิดเพิ่มให้เลย" → 3, then "เปิดมากกว่านี้ก็ได้" → 6). The first failure ends the run;
  * a failed or half-done one is picked up again after 30 minutes (nextGrok). */
-const AUTO_GROK_PER_RUN = 3;
+const AUTO_GROK_PER_RUN = 6;
 
 /** Autopilot: launch the oldest open "(Grok)" proposals and say so in Discord. */
 async function autoGrok(env: Env): Promise<void> {

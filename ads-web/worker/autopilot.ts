@@ -1,6 +1,6 @@
 // Autopilot (Benz 2026-11-30, for December: "ให้มันอนุมัติเองหมดไม่ต้องแมคแล้ว"): the questions that still waited for a
 // press in Discord are decided by the system itself, the same way an approver's ✅ would, and Discord gets a note.
-//   grok  — a "(Grok)" test ad proposal is launched (worker/grokAds.ts launchSet), up to 3 per hourly studio run (AUTO_GROK_PER_RUN in index.ts)
+//   grok  — a "(Grok)" test ad proposal is launched (worker/grokAds.ts launchSet), up to 6 per hourly studio run (AUTO_GROK_PER_RUN in index.ts)
 //   dup   — a winner at the per-campaign cap is copied (copyWinner), one per 10-minute morning tick / 3-hourly sweep
 //   cap   — the Monday cap check raises max_total_daily_budget by goal.scale_pct when real 7-day MER ≥ scale_mer
 //   botkb — answer-bank fixes for Meta's Business AI are approved (and written to the live Google Doc)
