@@ -523,6 +523,11 @@ test('PK stock shortfall keeps what is on hand and sends the rest to ส.ปร�
   // a previous round already cut this order: do not order it from ส.ประสาน again
   const again = run({ ...base, balance: new Map([[sku, 0]]), cuts: [{ order: 'C1', sku, ref: '2026-12-01#1', qty: 2 }] });
   assert.deepEqual(again.lines.map((l) => [l.group, l.qty, l.orders]), [['PK', 2, ['C1']], [PK_SHORT_SHOP, 3, ['C2']]]);
+  // PK pieces held since the Page365 bill opened (stockPush.ts): the round's own Facebook orders get their hold back
+  // (the round releases it when saved); a hold of a bill not in this round stays taken
+  const holds = [{ order: 'fb:C1', sku, ref: 'p365:C1', qty: 2 }, { order: 'fb:X7', sku, ref: 'p365:X7', qty: 1 }];
+  const own = run({ ...base, balance: new Map([[sku, 0]]), cuts: holds, orders: new Set(['C1', 'C2']) });
+  assert.deepEqual(own.lines.map((l) => [l.group, l.qty, l.orders]), [['PK', 2, ['C1']], [PK_SHORT_SHOP, 3, ['C2']]]);
   // reopening this same round adds its cut back, so the split does not grow
   const reopen = run({ ...base, balance: new Map([[sku, 0]]), cuts: [{ order: 'C1', sku, ref: '2026-12-02#1', qty: 2 }] });
   assert.deepEqual(reopen.lines.map((l) => [l.group, l.qty]), split.lines.map((l) => [l.group, l.qty]));

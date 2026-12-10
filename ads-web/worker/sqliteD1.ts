@@ -1,4 +1,4 @@
-// Tests only: a D1 stand-in over node:sqlite, enough for prepare().bind().all()/first()/run().
+// Tests only: a D1 stand-in over node:sqlite, enough for prepare().bind().all()/first()/run() and batch().
 import { DatabaseSync } from 'node:sqlite';
 
 export function sqliteD1(schema: string): { raw: DatabaseSync; d1: D1Database } {
@@ -10,5 +10,11 @@ export function sqliteD1(schema: string): { raw: DatabaseSync; d1: D1Database } 
     first: async () => raw.prepare(sql).get(...(args as any[])) ?? null,
     run: async () => { const r = raw.prepare(sql).run(...(args as any[])); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; },
   });
-  return { raw, d1: { prepare: (sql: string) => stmt(sql) } as unknown as D1Database };
+  // batch: in order, each statement's rows (D1 returns { results } for every statement, [] for writes).
+  const batch = async (list: { all: () => Promise<{ results: unknown[] }> }[]) => {
+    const out: { results: unknown[] }[] = [];
+    for (const s of list) out.push(await s.all());
+    return out;
+  };
+  return { raw, d1: { prepare: (sql: string) => stmt(sql), batch } as unknown as D1Database };
 }

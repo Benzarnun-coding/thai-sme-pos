@@ -143,8 +143,23 @@ async function insertMoves(db: D1Database, rows: Omit<StockMove, 'id'>[]): Promi
  * this round's cut is replaced. Pieces ticked "ของไม่มี" are not cut.
  */
 export async function syncRoundStock(db: D1Database, uploadId: string, user: string): Promise<void> {
+  await releaseBillHolds(db, uploadId);
   for (const { loc, group } of SHEET_STOCK) await syncPlace(db, uploadId, user, loc, group);
   for (const loc of SHOP_LOCS) await syncPlace(db, uploadId, user, loc, shopTab(loc));
+}
+
+/**
+ * PK pieces held since a Page365 bill opened (stockPush.ts, ref 'p365:<bill>') are given back when the round holding
+ * that bill's Facebook order is saved: from then on the round cuts it along its own routes, as before.
+ */
+export async function releaseBillHolds(db: D1Database, uploadId: string): Promise<void> {
+  const BILLS = `SELECT DISTINCT replace(trim(j.value ->> '$.order'), '#', '') AS no FROM purchase_uploads u, json_each(u.extra) j
+    WHERE u.id = ?1 AND COALESCE(j.value ->> '$.source', '') <> 'manual' AND COALESCE(j.value ->> '$.order', '') <> ''`;
+  await db.batch([
+    db.prepare(`DELETE FROM stock_moves WHERE loc = 'pk' AND ref IN (SELECT 'p365:' || no FROM (${BILLS}))`).bind(uploadId),
+    db.prepare(`DELETE FROM stock_orders WHERE loc = 'pk' AND ref IN (SELECT 'p365:' || no FROM (${BILLS}))`).bind(uploadId),
+    db.prepare(`UPDATE stock_push SET done = 1 WHERE CAST(bill_no AS TEXT) IN (${BILLS})`).bind(uploadId),
+  ]);
 }
 
 /** Groups of our own stock / the missing sheet: rows there are not cut from a shop's stock. */

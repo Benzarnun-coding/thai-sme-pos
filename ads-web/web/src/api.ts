@@ -567,8 +567,8 @@ export const MODE_LABEL: Record<Mode, string> = { stage: 'ตามกลุ่�
 
 export interface P365ExcludedBill { order_no: string; date: string; total: number; units: number; why: string; by: string; at: string }
 
-/** PK stock sheet push (worker/stockPush.ts). */
+/** PK stock held at the Page365 bill (worker/stockPush.ts). */
 export interface StockPushState {
-  mode: 'off' | 'dry' | 'live'; from: string | null; by?: string; at?: string; has_url?: boolean;
+  mode: 'off' | 'dry' | 'live'; from: string | null; by?: string; at?: string;
   log?: { id: number; at: string; mode: string; bill_no: number; action: string; payload: string; ok: number; response: string | null }[];
 }

@@ -202,13 +202,13 @@ export function OrdersApp() {
     const balance = new Map((stock?.balances ?? []).filter((b) => b.loc === 'pk').map((b) => [b.sku, b.qty]));
     const cuts = (stock?.cut ?? []).filter((c) => c.loc === 'pk').map((c) => ({ order: c.order_no, sku: c.sku, ref: c.ref, qty: c.qty ?? 0 }));
     const active = !!stock?.start.pk && date > stock.start.pk;
-    return () => pkFallback({ skus, balance, cuts, roundId: `${date}#${round}`, active });
+    return (orders: Set<string>) => pkFallback({ skus, balance, cuts, roundId: `${date}#${round}`, active, orders });
   }, [stock, date, round]);
   // Moves (out of stock → another supplier, ตรวจสอบ rows …) apply to a new upload and to a round reopened from history.
   const built = useMemo(() => {
     if (viewing || !data) return null;
     const p = newPlacer();
-    const pk = pkRoute();
+    const pk = pkRoute(new Set(allItems.filter((it) => it.store === FACEBOOK_STORE && it.order).map((it) => it.order.replace(/^#/, ''))));
     return { lines: buildLines(allItems, lookup, p.place, pk), short: p.short, gsShort: p.gsShort, pkShort: pk.short };
   }, [viewing, data, allItems, lookup, newPlacer, pkRoute]);
   // A round opened from history is read through today's matches too, so "รหัสของเรา" merges its rows at once.
@@ -310,7 +310,7 @@ export function OrdersApp() {
           for (const l of list) m.set(l.sku, (m.get(l.sku) ?? new Set()).add(l.group));
           return m;
         };
-        const fresh = groupsOf(buildLines([...items, ...fbItems, ...typed], lookup, newPlacer().place, pkRoute()));
+        const fresh = groupsOf(buildLines([...items, ...fbItems, ...typed], lookup, newPlacer().place, pkRoute(new Set(fbItems.filter((it) => it.order).map((it) => it.order.replace(/^#/, ''))))));
         const was = groupsOf(saved.map((l) => ({ sku: l.sku, group: l.grp })));
         setMoves(new Map([...was].filter(([sku, g]) => g.size === 1 && fresh.get(sku)?.size === 1 && !fresh.get(sku)!.has([...g][0])).map(([sku, g]) => [moveKey([...fresh.get(sku)!][0], sku), [...g][0]])));
         // names typed for rows not in the catalog (catalog products get theirs from catalog_labels)

@@ -253,19 +253,22 @@ Asked: one stock sheet per shop, each cut by the order-sheet groups of its suppl
 NBG, แพลนเนท, KM, J.Big, ป.ไพรศาล, พี่เปีย · BBW ← นอร์ท · BT ← BT · GG ← GG · CM ← CM · CN ← CYD โกดังจีน; and a return
 ("ตีกลับ") scanned/keyed puts the product back into stock.
 
-## PK stock sheet cut at the bill (Max's proposal, Benz 2026-12-10)
+## PK stock held at the Page365 bill (Max's request, Benz 2026-12-10)
 
-- Max's Google Sheet "สต็อกคลัง PK" (2003, 2003/1, 2003/2, 200, L68-1, L68-2, 701/1–3, 801/1–3, sizes 28–36) is cut the
-  moment a Page365 bill opens, by Max's own Apps Script web app; we only send the events (`worker/stockPush.ts`).
-- Event, one POST per bill: `{ bill_no, action: open | edit | cancel, items: [{ sku, code, size, qty }], previous_items?, created_at, stage }`.
-  sku = Page365's variant code (`7012-PK-NV-30`), code = without the size, size = the last part. Only `-PK-` SKUs; a
-  bill with none is never sent. edit = items now + previous_items (what was sent before: give back, cut the new);
-  cancel = voided / expired / deleted, or the PK items were taken out (items = what to give back).
-- Which bills: every Page365 bill (admins' own too) created after the switch was set, counted as in p365Fetch
-  (`countsAsSale`: drafts only once they hold items). Read with the `P365_COOKIE` session, GET only.
+- Why: the PK balance used to drop only when an order-sheet round was saved, so between rounds admins could sell
+  more than PK holds. (Max first proposed cutting his own "สต็อกคลัง PK" Google Sheet; Benz chose the website's PK stock
+  instead — one set of numbers, no sheet.)
+- `worker/stockPush.ts`: every Page365 bill (admins' own too) created after the switch, counted as in p365Fetch
+  (`countsAsSale`: drafts only once they hold items). Its PK pieces are held at once: stock_moves 'out' + stock_orders,
+  loc 'pk', order `fb:<bill>`, ref `p365:<bill>`, note "จองตามบิล #…". Edited bill → the hold is replaced; voided /
+  expired / deleted or PK pieces taken out → given back.
+- Which pieces: SKUs in stock_locs 'pk', except what the Facebook round sends elsewhere — a SKU GoSell keeps while GoSell
+  has the quantity, a พี่เปีย bill model (`isPiaBillSku`, PP-…) while พี่เปีย has it.
+- The round stays the final word: saving a round (`syncRoundStock`) first calls `releaseBillHolds`, which gives back
+  the holds of the round's Facebook orders and marks those bills `done` (no longer watched); then the round cuts along
+  its own routes as before. The order page's PK shortfall (`pkFallback`, param `orders`) counts the holds of the
+  round's own Facebook orders as on hand, so they are not sent to ส.ประสาน by mistake.
 - When: Meta webhook deliveries without an order note, at most every 3 min; plus the hourly cron (`15 * * * *`).
-  A step = list page 1 + ≤ 8 bills + ≤ 6 sends. Failed sends are retried next step. Tables `stock_push`, `stock_push_log` (14 days).
-- Switch on the stock page, PK tab (owner): ปิด / ทดลอง (logs what it would send) / ส่งจริง (needs secret
-  `STOCK_SHEET_URL` = Max's script link, given in chat, never in git). A new mode counts only bills opened after it.
-- The website's own PK stock (`loc 'pk'`) is separate and still cut by the "PK" order sheets.
-
+  A step = list page 1 + ≤ 8 bills. Tables `stock_push` (+ `done`, migration 0085), `stock_push_log` (14 days).
+- Switch on the stock page, PK tab (owner): ปิด / ทดลอง (logs what it would hold, stock untouched) / ส่งจริง (holds
+  for real). A new mode counts only bills opened after it. Marketplace (Bigseller) orders are still cut by the rounds only.

@@ -711,9 +711,9 @@ function History({ data, loc, canEdit, onDelete }: { data: StockData; loc: Stock
 }
 
 /**
- * Max's PK stock Google Sheet cut the moment a Page365 bill opens (worker/stockPush.ts). Off until Benz switches it;
- * dry run logs what would be sent; live POSTs to Max's Apps Script (secret STOCK_SHEET_URL). The website's own PK
- * stock above is not touched by this — it still follows the "PK" order sheets.
+ * PK stock held the moment a Page365 bill opens (worker/stockPush.ts). Off until Benz switches it; dry run logs what
+ * would be held; live cuts the PK balance above. The order sheet's Facebook round gives the hold back when it is saved
+ * and cuts as before.
  */
 function StockPushBox({ owner }: { owner: boolean }) {
   const { toast } = useUi();
@@ -731,11 +731,11 @@ function StockPushBox({ owner }: { owner: boolean }) {
     try { const r = await api.stockPushRun(); toast(r ? (r.skipped ?? `อ่าน ${r.read} บิล · ส่ง ${r.sent}${r.failed ? ` · ล้มเหลว ${r.failed}` : ''}`) : 'ยังไม่ได้ตั้ง P365_COOKIE', r?.failed ? 'bad' : 'ok'); await load(); } catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(false); }
   }
   const items = (p: string) => { try { const e = JSON.parse(p); return (e.items as { sku: string; qty: number }[]).map((i) => `${i.sku}×${i.qty}`).join(', '); } catch { return ''; } };
-  const act = { open: 'เปิดบิล (หัก)', edit: 'แก้บิล', cancel: 'ยกเลิก (คืน)' } as Record<string, string>;
+  const act = { open: 'เปิดบิล (จองหัก)', edit: 'แก้บิล (ปรับ)', cancel: 'ยกเลิก (คืน)' } as Record<string, string>;
   return (
     <section className="card">
       <div className="row gap wrap" style={{ alignItems: 'center' }}>
-        <b>ตัดชีตสต็อกคลัง PK ทันทีที่เปิดบิล Page365</b>
+        <b>ตัดสต็อก PK ทันทีที่เปิดบิล Page365</b>
         <span className={s.mode === 'live' ? 'good' : 'muted'}>{label}</span>
         {owner && (['off', 'dry', 'live'] as const).filter((m) => m !== s.mode).map((m) => (
           <button key={m} className="ghost small" onClick={() => setMode(m)}>{m === 'off' ? 'ปิด' : m === 'dry' ? 'ทดลอง' : 'ส่งจริง'}</button>
@@ -743,7 +743,7 @@ function StockPushBox({ owner }: { owner: boolean }) {
         {s.mode !== 'off' && <button className="ghost small" disabled={busy} onClick={run}>{busy ? 'กำลังอ่าน…' : 'อ่านบิลตอนนี้'}</button>}
       </div>
       <p className="muted small">
-        ระบบอ่านบิล Page365 ทุกใบ (รวมที่แอดมินเปิดเอง) ทุก ~3 นาทีที่มีแชตเข้า และทุกชั่วโมง · ส่งเฉพาะรหัส -PK- ไปที่สคริปต์ชีตของแม็กซ์: เปิดบิล = หัก, แก้บิล = คืนของเดิมแล้วหักใหม่, ยกเลิก/ลบ = คืน · นับเฉพาะบิลที่เปิดหลังเปิดสวิตช์{s.from ? ` (${new Date(s.from).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' })})` : ''} · ลิงก์สคริปต์ {s.has_url ? 'ตั้งแล้ว' : 'ยังไม่ได้ตั้ง (STOCK_SHEET_URL)'} · สต็อก PK บนเว็บไม่เกี่ยว ยังตัดตามใบสั่งของเหมือนเดิม
+        ระบบอ่านบิล Page365 ทุกใบ (รวมที่แอดมินเปิดเอง) ทุก ~3 นาทีที่มีแชตเข้า และทุกชั่วโมง · เปิดบิล = จองหักสต็อก PK, แก้บิล = ปรับตาม, ยกเลิก/ลบ = คืน · ไม่จองรหัสที่ GoSell หรือพี่เปีย (บิล PP) ยังมีของ เพราะส่งจากที่นั่น · พอบันทึกรอบ Facebook ในหน้าสั่งของ รอบจะคืนที่จองแล้วตัดตามเส้นทางของรอบเอง ไม่ตัดซ้ำ · นับเฉพาะบิลที่เปิดหลังเปิดสวิตช์{s.from ? ` (${new Date(s.from).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' })})` : ''}
       </p>
       {!!s.log?.length && (
         <table className="data-table small">
@@ -755,7 +755,7 @@ function StockPushBox({ owner }: { owner: boolean }) {
                 <td>#{r.bill_no}</td>
                 <td>{act[r.action] ?? r.action}{r.mode === 'dry' ? ' · ทดลอง' : ''}</td>
                 <td>{items(r.payload)}</td>
-                <td className={r.ok ? '' : 'bad'}>{r.ok ? (r.response ?? 'ส่งแล้ว').slice(0, 60) : `ล้มเหลว: ${r.response ?? ''}`}</td>
+                <td className={r.ok ? '' : 'bad'}>{r.ok ? (r.response ?? '').slice(0, 60) : `ล้มเหลว: ${r.response ?? ''}`}</td>
               </tr>
             ))}
           </tbody>

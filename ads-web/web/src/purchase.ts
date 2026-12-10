@@ -413,16 +413,19 @@ export interface PkCut { order: string; sku: string; ref: string; qty: number }
  * what this round already cut, so the split does not grow every time the file is opened.
  * Off until PK has a starting balance and the round is after that day; a SKU PK does not track is left on PK.
  */
-export function pkFallback(stock: { skus: Set<string>; balance: Map<string, number>; cuts: PkCut[]; roundId: string; active: boolean }): {
+export function pkFallback(stock: { skus: Set<string>; balance: Map<string, number>; cuts: PkCut[]; roundId: string; active: boolean; orders?: Set<string> }): {
   split: (it: OrderItem, r: CatalogRow, group: string) => { group: string; kind: GroupKind; qty: number; note: string }[] | null;
   short: Map<string, number>;
 } {
   const short = new Map<string, number>();
   const left = new Map(stock.balance);
   const other = new Set<string>();
+  // PK pieces held since the Page365 bill opened (worker/stockPush.ts, ref 'p365:<bill>'): a round gives back the holds
+  // of its own Facebook orders (`orders`) when it is saved and cuts again itself, so those count as on hand here.
   if (stock.active) {
     for (const c of stock.cuts) {
       const q = Math.max(0, Math.trunc(Number(c.qty)) || 0);
+      if (c.ref.startsWith('p365:')) { if (stock.orders?.has(c.order.replace(/^fb:/, ''))) left.set(c.sku, (left.get(c.sku) ?? 0) + q); continue; }
       if (c.ref === stock.roundId) left.set(c.sku, (left.get(c.sku) ?? 0) + q);
       else if (c.order) other.add(`${c.order}|${c.sku}`);
     }

@@ -56,13 +56,13 @@ import { dayNet, goalLastDay, goalStatus, monthDates, nextCap, type DayNet, type
 import { approvalsEnabled, blockedByKillSwitch, claimDup, editMessage, expireOld, idList, postToDeciders, recentlyAsked, postProposal, postUploadReminder, saveProposals, uploadReminderMessage, verifyDiscord, type Proposal } from './discord.ts';
 import { hourCheck, hourCheckText } from './hourCheck.ts';
 import { syncP365Costs } from './p365Costs.ts';
-import { loadLog as loadPushLog, loadPushState, postToSheet, pushStep, savePushState, type PushMode } from './stockPush.ts';
+import { loadLog as loadPushLog, loadPlaces, loadPushState, pushStep, savePushState, type PushMode } from './stockPush.ts';
 import { AUTO_BY, compareDay, DRY_KEY, fetchAction, fetchOn, LIVE_KEY, loadJob, manualFileFor, newJob, p365Deps, saveJob, setFetchOn, step as fetchJobStep, uploadedBy, type FetchJob } from './p365Fetch.ts';
 import { applyCardCorrections, CARD_REASON, cardCorrectionOn, cardCorrections } from './billCards.ts';
 import { actualByCampaign, duplicateBills, loadExcluded, loadOrders, loadUploads, normaliseOrders, oddPriceBills, oddPriceWhy, orderFees, recreditDates, saveExcluded, saveOrders, type UploadedOrder } from './p365.ts';
 import { loadRepeat, repeatLine } from './repeatBuyers.ts';
 import { catalogFor, checkNotes, loadNote, loadNotes, markFill, noteDays, withCatalog } from './orderNotes.ts';
-import { applyFill, call as p365Call, findDraft, planFill, sessionStatus, P365Error } from './p365fill.ts';
+import { applyFill, call as p365Call, findDraft, isPiaBillSku, planFill, sessionStatus, P365Error } from './p365fill.ts';
 import { cleanupDrafts, cleanupOn, setCleanup } from './draftCleanup.ts';
 import { correctionOn, previewCorrections, setCorrection } from './noteCorrection.ts';
 import { caseForwardStatus, setCaseForward } from './caseForward.ts';
@@ -145,8 +145,6 @@ export interface Env {
   /** Page365 login the Worker uses to fill drafts (secret; see worker/p365fill.ts) and the shop's page id */
   P365_COOKIE?: string;
   P365_PAGE_ID?: string;
-  /** Max's Apps Script web app link for the PK stock sheet (stockPush.ts); secret, given in chat only. */
-  STOCK_SHEET_URL?: string;
   DISCORD_ORDER_WEBHOOK_URL?: string;
   /** Bill cases also go to Max's bot อูนิ (worker/caseForward.ts; both secrets + the switch on the Log tab) */
   UNI_CASE_WEBHOOK_URL?: string;
@@ -981,16 +979,15 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     if (list.length > 5000) throw new BadRequest('ไฟล์ใหญ่เกินไป (เกิน 5,000 ออเดอร์)');
     try { return json(await ingestOrders(env, ctx, list, user)); } catch (err: any) { if (err instanceof IngestError) throw new BadRequest(err.message); throw err; }
   }
-  // PK stock sheet cut when a Page365 bill opens (stockPush.ts, Max's Apps Script): mode (owner), log, one step now.
+  // PK stock held when a Page365 bill opens (stockPush.ts): mode (owner), log, one step now.
   if (path === '/api/stock-push' && method === 'GET') {
     const [state, log] = await Promise.all([loadPushState(env.DB), loadPushLog(env.DB, 60)]);
-    return json({ ...state, has_url: !!env.STOCK_SHEET_URL, log });
+    return json({ ...state, log });
   }
   if (path === '/api/stock-push' && method === 'PUT') {
     if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
     const mode = String((await body())?.mode ?? '') as PushMode;
     if (!['off', 'dry', 'live'].includes(mode)) throw new BadRequest('mode: off / dry / live');
-    if (mode === 'live' && !env.STOCK_SHEET_URL) throw new BadRequest('ยังไม่ได้ตั้ง STOCK_SHEET_URL (ลิงก์สคริปต์ของแม็กซ์)');
     if (mode !== 'off' && !env.P365_COOKIE) throw new BadRequest('ยังไม่ได้ตั้ง P365_COOKIE');
     const s = await savePushState(env.DB, mode, user);
     await audit(env.DB, user, 'stock.push', mode, {});
@@ -3109,14 +3106,10 @@ async function morningFetch(env: Env, ctx: ExecutionContext): Promise<boolean> {
   return true;
 }
 
-/** One step of the PK stock sheet push (stockPush.ts): Page365 reads through p365fill `call`, sends to Max's script. */
+/** One step of the PK hold at the bill (stockPush.ts): Page365 reads through p365fill `call`. */
 export async function stockPushTick(env: Env, force = false) {
   if (!env.P365_COOKIE) return null;
-  const url = env.STOCK_SHEET_URL;
-  return pushStep(env.DB, {
-    get: (path) => p365Call(env as any, path),
-    post: (e) => (url ? postToSheet(url, e) : Promise.reject(new Error('ยังไม่ได้ตั้ง STOCK_SHEET_URL'))),
-  }, { force });
+  return pushStep(env.DB, { get: (path) => p365Call(env as any, path), places: () => loadPlaces(env.DB, isPiaBillSku) }, { force });
 }
 
 async function uploadReminder(env: Env): Promise<void> {
