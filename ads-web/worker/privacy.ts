@@ -45,6 +45,7 @@ export const PRIVACY_HTML = `<!doctype html>
 
 <h2>การลบข้อมูล</h2>
 <p>ลูกค้าที่ต้องการให้ลบข้อมูลที่เกี่ยวกับตน ติดต่อเพจ "กางเกงยีนส์ไทย แด่คนล่าฝัน" ทาง Messenger ร้านจะลบภายใน 7 วัน</p>
+<p>คำขอลบข้อมูลที่ส่งผ่าน Facebook (การตั้งค่า › แอปและเว็บไซต์) ระบบลบให้อัตโนมัติทันที และให้รหัสยืนยันพร้อมลิงก์ตรวจสถานะ</p>
 
 <hr>
 <p lang="en"><b>English.</b> Last updated 30 November 2026. "Stat" is an internal tool used only by the staff of the PkJeans shop (Facebook page "กางเกงยีนส์ไทย แด่คนล่าฝัน"). It is used to measure and manage the shop's own Meta ads, to learn which ad a customer's chat came from, to help staff prepare order bills from the conversation, and to improve the shop's chat replies.</p>

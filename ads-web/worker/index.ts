@@ -31,6 +31,7 @@ import { bkkDate, loadConversionHours, lockedHourDays, saveConversionDay, syncCo
 import { addCompetitorCheck, deleteCompetitor, deleteCompetitorAd, listCompetitors, saveCompetitor, saveCompetitorAd } from './competitors.ts';
 import { friendlyD1Error, friendlyMetaError, insertBudgetChanges, loadMetaData, MetaCacheError, patchCachedEntity, recentBudgetChanges, type MetaData } from './metadata.ts';
 import { PRIVACY_HTML } from './privacy.ts';
+import { deletionStatusPage, handleDeletionCallback } from './dataDeletion.ts';
 import { parseRange, salesData } from './sales.ts';
 import { listImportMaps, profitData, saveImportMap, saveMpOrders, validateMpOrders } from './mpOrders.ts';
 import { opsFacts, opsText } from './opsDigest.ts';
@@ -610,6 +611,9 @@ export default {
     }
     // The idea routine pings this when it's done (no auth: it only re-reads GitHub, same as the 3-hourly sweep).
     if (url.pathname === '/webhook/idea-check' && req.method === 'POST') return json({ found: await checkBuilds(env).catch(() => 0) });
+    // Meta's data deletion callback (worker/dataDeletion.ts): signed with the app secret, answered with a status URL.
+    if (url.pathname === '/webhook/meta/deletion' && req.method === 'POST') return handleDeletionCallback(req, env.DB, env.META_APP_SECRET, url.origin);
+    if (url.pathname === '/webhook/deletion') return deletionStatusPage(env.DB, url.searchParams.get('code') ?? '');
     if (url.pathname === '/webhook/meta') {
       if (req.method === 'GET') return verifyChallenge(url, env);
       if (req.method === 'POST') return receiveWebhook(req, env, ctx);
