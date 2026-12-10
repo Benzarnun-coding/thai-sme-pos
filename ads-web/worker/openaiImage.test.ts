@@ -133,3 +133,20 @@ test('colours: the model\'s other colours go in too, the ones Max named first (�
   assert.match(colourLine(set), /ตัวที่ 3 สีน้ำตาล: หันหลัง โชว์กระเป๋าหลัง/);
   assert.deepEqual(await colourSet(d1, 'TS-03X', photo), []);
 });
+
+test('colours: a bare code is the model\'s first colour (2003, E200), but not another product under the same number (444)', async () => {
+  const { colourSet } = await import('./openaiImage.ts');
+  const { d1, raw } = sqliteD1(`CREATE TABLE catalog (code TEXT, name TEXT);`);
+  for (const [c, n] of [
+    ['2003', '2003 กางเกงยีนส์ ทรงกระบอกเล็ก ผ้ายืด (ซิป) สีมิดไนท์'], ['2003-1', '2003-1 กางเกงยีนส์ ทรงกระบอกเล็ก ผ้ายืด (ซิป) สีกรมยีนส์'],
+    ['2003-2', '2003-2 กางเกงยีนส์ ทรงกระบอกเล็ก ผ้ายืด (ซิป) สีดำ'], ['20031', 'กางเกงยีนส์ชายทรงกระบอกเล็ก สีดำ'],
+    ['444', '444 กางเกงยีนส์ ขากระบอกเล็ก ผ้ายืด สียีนส์'], ['444/1', '444/1 กางเกงยีนส์ ขาสั้น ผ้ายืด(ดุม) กป.ใบโพธิ์ ลาย MAX สีมิดไนท์'],
+    ['444/2', '444/2 กางเกงยีนส์ ขาสั้น ผ้ายืด(ดุม) กป.ใบโพธิ์ ลาย MAX สีกรมเข้ม'], ['801', '801'],
+  ]) raw.prepare('INSERT INTO catalog VALUES (?, ?)').run(c, n);
+  const photo = async () => ({ data: new Uint8Array([1]), mime: 'image/jpeg' });
+  assert.deepEqual((await colourSet(d1, '2003', photo)).map((x) => x.code), ['2003', '2003-2', '2003-1']);
+  assert.deepEqual((await colourSet(d1, '2003-1', photo)).map((x) => x.code), ['2003-1', '2003-2', '2003']);
+  assert.deepEqual((await colourSet(d1, '444/1', photo)).map((x) => x.code), ['444/1', '444/2']);
+  assert.deepEqual(await colourSet(d1, '444', photo), []);
+  assert.deepEqual(await colourSet(d1, '801', photo), []);
+});

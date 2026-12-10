@@ -244,12 +244,18 @@ export function colourLine(cs: { colour: string }[]): string {
 
 /** The product and up to two other colours of its model, each with its real photo. Falls back to the product alone. */
 export async function colourSet(db: D1Database, code: string, getPhoto: Photo): Promise<{ code: string; colour: string; photo: { data: Uint8Array; mime: string } }[]> {
+  // The bare code is a colour too when it is the same jeans (Benz 2026-12-10: 2003 = มิดไนท์ next to 2003-1 / 2003-2,
+  // E200 next to E200/2…; before, those models always got one colour). "444" (long jeans) next to "444/1" (shorts)
+  // is another product: same words before the colour, or left out.
   const fam = familyOf(code);
-  if (fam === code) return [];
   const { results } = await db.prepare(`SELECT code, min(name) AS name FROM catalog WHERE code LIKE ?1 GROUP BY code`).bind(`${fam}%`).all<{ code: string; name: string }>().catch(() => ({ results: [] as { code: string; name: string }[] }));
-  const sibs = results.filter((r) => familyOf(r.code).toLowerCase() === fam.toLowerCase() && r.code.toLowerCase() !== fam.toLowerCase());
-  const main = sibs.find((r) => r.code.toLowerCase() === code.toLowerCase());
+  const same = results.filter((r) => familyOf(r.code).toLowerCase() === fam.toLowerCase());
+  const main = same.find((r) => r.code.toLowerCase() === code.toLowerCase());
   if (!main) return [];
+  const cut = (r: { code: string; name: string }) => r.name.slice(r.name.indexOf(r.code) === 0 ? r.code.length : 0).split(/สี/)[0].replace(/\s+/g, ' ').trim();
+  const bare = (r: { code: string }) => r.code.toLowerCase() === fam.toLowerCase();
+  const sibs = same.filter((r) => r === main || !(bare(r) || bare(main)) || cut(r) === cut(main));
+  if (sibs.length < 2) return [];
   const out: { code: string; colour: string; photo: { data: Uint8Array; mime: string } }[] = [];
   for (const c of pickColours(main, sibs, 5)) {
     if (out.length >= 3) break;
