@@ -78,7 +78,7 @@ import * as autopilot from './autopilot.ts';
 import { retryMetaLimit } from './metaRetry.ts';
 import { findIssues, gatherFacts, watchMessage } from './watchdog.ts';
 import { digestText, gatherDigest } from './adsDigest.ts';
-import { inboxStep, redoTasks, teamStopFor } from './teamInbox.ts';
+import { inboxStep, redoTasks, refineReject, rejectModal, saveReject, teamStopFor } from './teamInbox.ts';
 import * as brain from './brain.ts';
 import { shadowStats, shadowStep } from './noteShadow.ts';
 import { closeCase as closeBillCase, keyMatches, readClose, recentClosed } from './caseDone.ts';
@@ -381,6 +381,23 @@ async function autoDup(env: Env): Promise<void> {
 
 const grokRetryButtons = (setId: string | number) => [{ type: 1, components: [{ type: 2, style: 1, label: '🔁 ลองใหม่', custom_id: `grokad:${setId}:yes` }, { type: 2, style: 4, label: '❌ ไม่ลง', custom_id: `grokad:${setId}:no` }] }];
 
+/** The "ต้องแก้อะไร" form of ❌: the proposal is closed, the reason kept for the next picture of that product. */
+async function grokNoSubmit(i: any, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const who = i.member?.user?.global_name || i.member?.user?.username || i.user?.username || 'ไม่ทราบชื่อ';
+  const userId = String(i.member?.user?.id ?? i.user?.id ?? '');
+  const approvers = idList(env.DISCORD_APPROVER_IDS);
+  if (approvers.length && !approvers.includes(userId)) return json({ type: 4, data: { content: 'ปุ่มนี้ให้กดได้เฉพาะคุณแม็กซ์กับคุณเบ้นนะคะ 🙏', flags: 64 } });
+  const setId = Number(String(i.data.custom_id).slice(7));
+  const fix = (modalValues(i.data).fix ?? '').trim();
+  const post = String(i.message?.content ?? '');
+  const before = post.split('\n').filter((l: string) => !/^(⏳|❌ \*\*ลงไม่สำเร็จ|🔧|⛔|ℹ️)/.test(l)).join('\n');
+  const out = await saveReject(env.DB, { id: String(i.id), channel: String(i.channel_id ?? ''), set_id: setId, who, text: fix, at: new Date().toISOString() });
+  if (!out.ok) return json({ type: 7, data: { content: `${before}\nตัดสินไปแล้วค่ะ`.slice(0, 2000), components: [] } });
+  await audit(env.DB, `discord:${who}`, 'grokad.declined', String(setId), { fix });
+  if (env.ANTHROPIC_API_KEY) ctx.waitUntil(refineReject(env.DB, (system, content) => studio.askClaude(env, system, content, 800, 'low'), String(i.id), who, fix, post).catch((err) => console.error('refine reject', err)));
+  return json({ type: 7, data: { content: `${before}\n❌ **ไม่ลง** — ${who}\n📝 ให้แก้: ${fix}\n🔁 ระบบจะทำภาพใหม่ของ ${out.code} ตามนี้ในรอบถัดไป แล้วส่งมาให้ดูอีกครั้งค่ะ`.slice(0, 2000), components: [] } });
+}
+
 /**
  * ✅ / ❌ on a "(Grok)" ad proposal in #studio-training: approvers only (Max, Benz). Discord gives 3 s for the answer,
  * so ✅ answers at once with no database call and does the kill-switch check, the claim and the launch afterwards,
@@ -393,11 +410,8 @@ async function grokAdPress(i: any, env: Env, ctx: ExecutionContext, who: string,
   const before = String(i.message?.content ?? '').split('\n').filter((l) => !/^(⏳|❌ \*\*ลงไม่สำเร็จ|🔧|⛔|ℹ️)/.test(l)).join('\n');
   const at = new Date().toISOString();
   const messageId = String(i.message?.id ?? '');
-  if (choice === 'no') {
-    const r = await env.DB.prepare(`UPDATE grok_ads SET status = 'declined', decided_by = ?2 WHERE set_id = ?1 AND status IN ('proposed', 'failed')`).bind(Number(setId), who).run();
-    await audit(env.DB, `discord:${who}`, 'grokad.declined', setId, {});
-    return json({ type: 7, data: { content: `${before}\n${r.meta.changes ? `❌ **ไม่ลง** — ${who}` : 'ตัดสินไปแล้วค่ะ'}`.slice(0, 2000), components: [] } });
-  }
+  // ❌ opens a form asking what to fix; the form's answer closes the proposal (grokNoSubmit).
+  if (choice === 'no') return json({ type: 9, data: rejectModal(setId) });
   ctx.waitUntil((async () => {
     if ((await loadSettings(env.DB)).kill_switch) {
       await editStudioMessage(env, messageId, `${before}\n⛔ ตอนนี้เปิด kill switch อยู่ (หน้าตั้งค่า) — ยังไม่ลงให้นะคะ ปิดแล้วกดใหม่ได้ค่ะ`, grokAds.proposalButtons(Number(setId)));
@@ -3261,6 +3275,7 @@ async function discordInteraction(req: Request, env: Env, ctx: ExecutionContext)
   if (fr) return fr;
   // "✏️ แก้/อธิบายเพิ่ม" form sent back (botKb.ts kbModal).
   if (i.type === 5 && String(i.data?.custom_id ?? '').startsWith('kbform:')) return kbFormSubmit(i, env, ctx);
+  if (i.type === 5 && String(i.data?.custom_id ?? '').startsWith('grokno:')) return grokNoSubmit(i, env, ctx);
   if (i.type !== 3) return json({ type: 4, data: { content: 'ยังไม่รองรับคำสั่งนี้', flags: 64 } });
   // The bot works in one channel only: a press from anywhere else is refused (only the presser sees the reply).
   const svc = String(i.data?.custom_id ?? '').startsWith('svcdone:');

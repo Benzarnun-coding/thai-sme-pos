@@ -132,3 +132,28 @@ test('a turned-down post gets a new picture first, once per product, until the A
   await d1.prepare(`INSERT INTO creative_candidates (code, created_by, created_at) VALUES ('501/1', 'ai', ?1)`).bind(at(1)).run();
   assert.deepEqual((await redoTasks(d1)).map((t) => t.code), ['444/1']);
 });
+
+test('rejectModal: ❌ on a proposal asks what to fix, in one required box Discord accepts', async () => {
+  const { rejectModal } = await import('./teamInbox.ts');
+  const m = rejectModal(95);
+  assert.equal(m.custom_id, 'grokno:95');
+  assert.ok(m.title.length <= 45);
+  const box = m.components[0].components[0];
+  assert.equal(box.custom_id, 'fix');
+  assert.equal(box.required, true);
+  assert.ok(box.label.length <= 45 && box.placeholder.length <= 100);
+});
+
+test('saveReject: a "no" with its reason closes the proposal once and becomes the next picture task of that product', async () => {
+  const { saveReject } = await import('./teamInbox.ts');
+  const { d1 } = sqliteD1(`${SCHEMA}\nALTER TABLE grok_ads ADD COLUMN decided_by TEXT;\nCREATE TABLE creative_candidates (id INTEGER PRIMARY KEY, code TEXT, created_by TEXT, created_at TEXT);`);
+  await d1.prepare(`INSERT INTO grok_ads (set_id, code, status) VALUES (96, 'D02', 'proposed')`).run();
+  const x = { id: 'i1', channel: 'c1', set_id: 96, who: 'max', text: 'สีกรมอ่อนไป ของจริงเข้มกว่า', at: new Date().toISOString() };
+  assert.deepEqual(await saveReject(d1, x), { ok: true, code: 'D02' });
+  assert.equal((await d1.prepare('SELECT status FROM grok_ads WHERE set_id = 96').first<{ status: string }>())?.status, 'declined');
+  const tasks = await redoTasks(d1);
+  assert.deepEqual(tasks.map((t) => t.code), ['D02']);
+  assert.match(tasks[0].text, /ชุด#96 .*สีกรมอ่อนไป/);
+  assert.match(await teamInstructions(d1, 'image', 'D02'), /สีกรมอ่อนไป/);
+  assert.equal((await saveReject(d1, { ...x, id: 'i2' })).ok, false); // a second press decides nothing
+});

@@ -192,3 +192,33 @@ export async function redoTasks(db: D1Database): Promise<{ code: string; key: st
     text: `ทำใหม่แทนภาพ${r.set_id ? ` ชุด#${r.set_id}` : ''} ที่ทีมตีกลับ — ทีมบอกว่า: "${r.text.slice(0, 300)}" ภาพนี้ต้องแก้ทุกข้อที่ทีมติ`,
   }));
 }
+
+// ---- ❌ on a proposal asks what to fix (Benz + Max 2026-12-10: Max approves every "(Grok)" post himself, and a "no"
+// has to say what to change so the next picture is made from it) ----
+
+/** The form Discord opens on ❌: one required box. */
+export function rejectModal(setId: number | string) {
+  return { custom_id: `grokno:${setId}`, title: `ไม่ลง ชุด#${setId} — ต้องแก้อะไร`.slice(0, 45), components: [{ type: 1, components: [
+    { type: 4, custom_id: 'fix', style: 2, label: 'ต้องแก้อะไร (ระบบจะทำภาพใหม่ตามนี้)', required: true, min_length: 3, max_length: 600, placeholder: 'เช่น สีกรมในภาพอ่อนไป ของจริงเข้มกว่า · ตัวหนังสือราคาเล็ก · ขอนายแบบยืนเต็มตัว' },
+  ] }] };
+}
+
+/**
+ * Stores the "no" with its reason as a team note (verdict reject → redoTasks makes that product's next picture first,
+ * teamInstructions puts the text into its prompts) and closes the proposal. False = somebody decided already.
+ */
+export async function saveReject(db: D1Database, x: { id: string; channel: string; set_id: number; who: string; text: string; at: string }): Promise<{ ok: boolean; code: string }> {
+  const g = await db.prepare('SELECT code FROM grok_ads WHERE set_id = ?1').bind(x.set_id).first<{ code: string }>();
+  const r = await db.prepare(`UPDATE grok_ads SET status = 'declined', decided_by = ?2 WHERE set_id = ?1 AND status IN ('proposed', 'failed')`).bind(x.set_id, x.who).run();
+  if (!g || !r.meta.changes) return { ok: false, code: g?.code ?? '' };
+  await db.prepare(`INSERT INTO team_notes (id, channel, author, text, kind, instruction, reply, needs_person, at, active, code, set_id, scope, verdict) VALUES (?1, ?2, ?3, ?4, 'image', ?4, '', 0, ?5, 1, ?6, ?7, 'product', 'reject') ON CONFLICT (id) DO NOTHING`)
+    .bind(x.id, x.channel, x.who, x.text.slice(0, 2000), x.at, g.code, x.set_id).run();
+  return { ok: true, code: g.code };
+}
+
+/** After the answer is sent: Claude sorts the reason (picture or caption, this model or every model) like a reply. */
+export async function refineReject(db: D1Database, ask: (system: string, content: unknown) => Promise<{ text: string }>, id: string, who: string, text: string, post: string): Promise<void> {
+  const n = await readNote(ask, { id, content: text, author: { id: '', username: who }, referenced_message: { id: '', author: { id: '' }, content: post }, timestamp: '' });
+  if (!n.instruction) return;
+  await db.prepare('UPDATE team_notes SET kind = ?2, instruction = ?3, scope = ?4 WHERE id = ?1').bind(id, n.kind === 'caption' ? 'caption' : 'image', n.instruction, n.scope).run();
+}
