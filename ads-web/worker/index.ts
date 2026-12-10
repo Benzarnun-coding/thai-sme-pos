@@ -626,6 +626,8 @@ const REMIND_CRON = '0 3 * * *';
 const SWEEP_CRON = '15 */3 * * *';
 /** Studio (ห้องฝึก) every hour at :15: judge new images, make sets, propose in #studio-training (Benz 2026-11-13, was every 3 h with the sweep). */
 const STUDIO_CRON = '15 * * * *';
+/** A second studio run at :45, pictures and test ads only (Benz 2026-12-10: open more ads, now). */
+const STUDIO2_CRON = '45 * * * *';
 const DASHBOARD_WINDOWS: Window[] = ['today', 'yesterday', 'last_3d', 'last_7d', 'last_14d', 'last_30d'];
 
 function metaFor(env: Env): MetaLike {
@@ -708,6 +710,8 @@ export default {
       ctx.waitUntil(stockPushTick(env, true).catch((err) => console.error('stock push', err)));
       // A playbook trial nobody opened the training room for still gets its captions, one Claude call per hour.
       if (env.ANTHROPIC_API_KEY) ctx.waitUntil(trialCron(env).catch((err) => console.error('trial step', err)).then(() => studioCron(env, 6)).catch((err) => console.error('studio cron', err)));
+    } else if (event.cron === STUDIO2_CRON) {
+      if (env.ANTHROPIC_API_KEY) ctx.waitUntil(studioCron(env, 6).catch((err) => console.error('studio cron 2', err)));
     } else if (event.cron === REMIND_CRON) {
       ctx.waitUntil(uploadReminder(env).catch((err) => console.error('reminder', err)));
       ctx.waitUntil(kbReminder(env).catch((err) => console.error('kb reminder', err)));
