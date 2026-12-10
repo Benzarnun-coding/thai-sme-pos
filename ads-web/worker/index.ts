@@ -56,6 +56,7 @@ import { dayNet, goalLastDay, goalStatus, monthDates, nextCap, type DayNet, type
 import { approvalsEnabled, blockedByKillSwitch, claimDup, editMessage, expireOld, idList, postToDeciders, recentlyAsked, postProposal, postUploadReminder, saveProposals, uploadReminderMessage, verifyDiscord, type Proposal } from './discord.ts';
 import { hourCheck, hourCheckText } from './hourCheck.ts';
 import { syncP365Costs } from './p365Costs.ts';
+import { loadLog as loadPushLog, loadPushState, postToSheet, pushStep, savePushState, type PushMode } from './stockPush.ts';
 import { AUTO_BY, compareDay, DRY_KEY, fetchAction, fetchOn, LIVE_KEY, loadJob, manualFileFor, newJob, p365Deps, saveJob, setFetchOn, step as fetchJobStep, uploadedBy, type FetchJob } from './p365Fetch.ts';
 import { applyCardCorrections, CARD_REASON, cardCorrectionOn, cardCorrections } from './billCards.ts';
 import { actualByCampaign, duplicateBills, loadExcluded, loadOrders, loadUploads, normaliseOrders, oddPriceBills, oddPriceWhy, orderFees, recreditDates, saveExcluded, saveOrders, type UploadedOrder } from './p365.ts';
@@ -144,6 +145,8 @@ export interface Env {
   /** Page365 login the Worker uses to fill drafts (secret; see worker/p365fill.ts) and the shop's page id */
   P365_COOKIE?: string;
   P365_PAGE_ID?: string;
+  /** Max's Apps Script web app link for the PK stock sheet (stockPush.ts); secret, given in chat only. */
+  STOCK_SHEET_URL?: string;
   DISCORD_ORDER_WEBHOOK_URL?: string;
   /** Bill cases also go to Max's bot อูนิ (worker/caseForward.ts; both secrets + the switch on the Log tab) */
   UNI_CASE_WEBHOOK_URL?: string;
@@ -666,6 +669,7 @@ export default {
       ctx.waitUntil(syncTitles(env).catch((err) => console.error('request titles', err)));
       ctx.waitUntil(checkBuilds(env).catch((err) => console.error('request builds', err)));
     } else if (event.cron === STUDIO_CRON) {
+      ctx.waitUntil(stockPushTick(env, true).catch((err) => console.error('stock push', err)));
       // A playbook trial nobody opened the training room for still gets its captions, one Claude call per hour.
       if (env.ANTHROPIC_API_KEY) ctx.waitUntil(trialCron(env).catch((err) => console.error('trial step', err)).then(() => studioCron(env, 6)).catch((err) => console.error('studio cron', err)));
     } else if (event.cron === REMIND_CRON) {
@@ -953,6 +957,22 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     if (list.length > 5000) throw new BadRequest('ไฟล์ใหญ่เกินไป (เกิน 5,000 ออเดอร์)');
     try { return json(await ingestOrders(env, ctx, list, user)); } catch (err: any) { if (err instanceof IngestError) throw new BadRequest(err.message); throw err; }
   }
+  // PK stock sheet cut when a Page365 bill opens (stockPush.ts, Max's Apps Script): mode (owner), log, one step now.
+  if (path === '/api/stock-push' && method === 'GET') {
+    const [state, log] = await Promise.all([loadPushState(env.DB), loadPushLog(env.DB, 60)]);
+    return json({ ...state, has_url: !!env.STOCK_SHEET_URL, log });
+  }
+  if (path === '/api/stock-push' && method === 'PUT') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    const mode = String((await body())?.mode ?? '') as PushMode;
+    if (!['off', 'dry', 'live'].includes(mode)) throw new BadRequest('mode: off / dry / live');
+    if (mode === 'live' && !env.STOCK_SHEET_URL) throw new BadRequest('ยังไม่ได้ตั้ง STOCK_SHEET_URL (ลิงก์สคริปต์ของแม็กซ์)');
+    if (mode !== 'off' && !env.P365_COOKIE) throw new BadRequest('ยังไม่ได้ตั้ง P365_COOKIE');
+    const s = await savePushState(env.DB, mode, user);
+    await audit(env.DB, user, 'stock.push', mode, {});
+    return json(s);
+  }
+  if (path === '/api/stock-push/run' && method === 'POST') return json(await stockPushTick(env, true));
   // Page365 orders fetched by the system (p365Fetch.ts): switch (owner), status, and a dry run step against the uploaded file.
   if (path === '/api/p365/fetch' && method === 'GET') {
     const [on, live, dry] = await Promise.all([fetchOn(env.DB), loadJob(env.DB, LIVE_KEY), loadJob(env.DB, DRY_KEY)]);
@@ -3063,6 +3083,16 @@ async function morningFetch(env: Env, ctx: ExecutionContext): Promise<boolean> {
   await saveJob(env.DB, LIVE_KEY, job);
   if (job.error) console.error('p365 fetch', job.error);
   return true;
+}
+
+/** One step of the PK stock sheet push (stockPush.ts): Page365 reads through p365fill `call`, sends to Max's script. */
+export async function stockPushTick(env: Env, force = false) {
+  if (!env.P365_COOKIE) return null;
+  const url = env.STOCK_SHEET_URL;
+  return pushStep(env.DB, {
+    get: (path) => p365Call(env as any, path),
+    post: (e) => (url ? postToSheet(url, e) : Promise.reject(new Error('ยังไม่ได้ตั้ง STOCK_SHEET_URL'))),
+  }, { force });
 }
 
 async function uploadReminder(env: Env): Promise<void> {

@@ -98,6 +98,13 @@ export async function receiveWebhook(req: Request, env: WebhookEnv, ctx: Executi
     // Then addresses left out while the AI was out of credit (addressRefill.ts), then the model backtest.
     .then((n) => (n ? -1 : refillStep(env as any)))
     .then((n) => (n ? null : backtestStep(env as any))).catch((err) => console.error('sweep/audit', err)));
+  // PK stock sheet: bills opened / edited / cancelled in Page365 → Max's script (stockPush.ts; off unless switched on,
+  // at most every 3 minutes; the hourly cron is the fallback when no chat comes in).
+  if (!notes.length) ctx.waitUntil(Promise.all([import('./stockPush.ts'), import('./p365fill.ts')]).then(([sp, pf]) => {
+    const e = env as any;
+    if (!e.P365_COOKIE) return null;
+    return sp.pushStep(e.DB, { get: (path) => pf.call(e, path), post: (ev) => (e.STOCK_SHEET_URL ? sp.postToSheet(e.STOCK_SHEET_URL, ev) : Promise.reject(new Error('ยังไม่ได้ตั้ง STOCK_SHEET_URL'))) });
+  }).catch((err) => console.error('stock push', err)));
   // A queued ตำบล question for an older bill (tambonAsk.ts), at most one a minute, outside the chain above (whose
   // earlier steps nearly always have work).
   if (!notes.length) ctx.waitUntil(askQueueStep(env as any).catch((err) => console.error('tambon queue', err)));

@@ -252,3 +252,20 @@ that the catalog doesn't know.
 Asked: one stock sheet per shop, each cut by the order-sheet groups of its suppliers: AR ← AR · BB ← เจ๊ศรี, ส.ประสาน,
 NBG, แพลนเนท, KM, J.Big, ป.ไพรศาล, พี่เปีย · BBW ← นอร์ท · BT ← BT · GG ← GG · CM ← CM · CN ← CYD โกดังจีน; and a return
 ("ตีกลับ") scanned/keyed puts the product back into stock.
+
+## PK stock sheet cut at the bill (Max's proposal, Benz 2026-12-10)
+
+- Max's Google Sheet "สต็อกคลัง PK" (2003, 2003/1, 2003/2, 200, L68-1, L68-2, 701/1–3, 801/1–3, sizes 28–36) is cut the
+  moment a Page365 bill opens, by Max's own Apps Script web app; we only send the events (`worker/stockPush.ts`).
+- Event, one POST per bill: `{ bill_no, action: open | edit | cancel, items: [{ sku, code, size, qty }], previous_items?, created_at, stage }`.
+  sku = Page365's variant code (`7012-PK-NV-30`), code = without the size, size = the last part. Only `-PK-` SKUs; a
+  bill with none is never sent. edit = items now + previous_items (what was sent before: give back, cut the new);
+  cancel = voided / expired / deleted, or the PK items were taken out (items = what to give back).
+- Which bills: every Page365 bill (admins' own too) created after the switch was set, counted as in p365Fetch
+  (`countsAsSale`: drafts only once they hold items). Read with the `P365_COOKIE` session, GET only.
+- When: Meta webhook deliveries without an order note, at most every 3 min; plus the hourly cron (`15 * * * *`).
+  A step = list page 1 + ≤ 8 bills + ≤ 6 sends. Failed sends are retried next step. Tables `stock_push`, `stock_push_log` (14 days).
+- Switch on the stock page, PK tab (owner): ปิด / ทดลอง (logs what it would send) / ส่งจริง (needs secret
+  `STOCK_SHEET_URL` = Max's script link, given in chat, never in git). A new mode counts only bills opened after it.
+- The website's own PK stock (`loc 'pk'`) is separate and still cut by the "PK" order sheets.
+

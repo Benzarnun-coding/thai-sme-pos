@@ -499,6 +499,9 @@ export const api = {
   p365Fetch: () => call<{ on: boolean; live: P365FetchJob | null; dry: P365FetchJob | null }>('GET', '/api/p365/fetch'),
   p365FetchSwitch: (on: boolean) => call<{ on: boolean }>('PUT', '/api/p365/fetch', { on }),
   p365FetchDry: (date: string, restart = false) => call<P365FetchJob>('POST', '/api/p365/fetch/dry', { date, restart }),
+  stockPush: () => call<StockPushState>('GET', '/api/stock-push'),
+  stockPushMode: (mode: 'off' | 'dry' | 'live') => call<StockPushState>('PUT', '/api/stock-push', { mode }),
+  stockPushRun: () => call<{ mode: string; read: number; sent: number; failed: number; skipped?: string } | null>('POST', '/api/stock-push/run'),
   p365Session: () => call<{ ok: boolean; error: string | null }>('GET', '/api/p365/session'),
   fillPlan: (mid: string) => call<FillPlan>('GET', `/api/order-notes/plan?mid=${encodeURIComponent(mid)}`),
   fillNote: (mid: string, opts: { address?: PlanAddress | null; allow_warnings?: boolean } = {}) => call<{ ok: true; order_no: number; total: number }>('POST', '/api/order-notes/fill', { mid, ...opts }),
@@ -563,3 +566,9 @@ export const LEVEL_LABEL: Record<Level, string> = { campaign: 'แคมเป�
 export const MODE_LABEL: Record<Mode, string> = { stage: 'ตามกลุ่ม', custom: 'กฎเฉพาะ', off: 'ไม่อัตโนมัติ' };
 
 export interface P365ExcludedBill { order_no: string; date: string; total: number; units: number; why: string; by: string; at: string }
+
+/** PK stock sheet push (worker/stockPush.ts). */
+export interface StockPushState {
+  mode: 'off' | 'dry' | 'live'; from: string | null; by?: string; at?: string; has_url?: boolean;
+  log?: { id: number; at: string; mode: string; bill_no: number; action: string; payload: string; ok: number; response: string | null }[];
+}
