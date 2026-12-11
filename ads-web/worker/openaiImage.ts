@@ -258,8 +258,10 @@ export async function colourPick<T>(db: D1Database, code: string, get: (db: D1Da
   const main = same.find((r) => r.code.toLowerCase() === code.toLowerCase());
   if (!main) return [];
   const cut = (r: { code: string; name: string }) => r.name.slice(r.name.indexOf(r.code) === 0 ? r.code.length : 0).split(/สี/)[0].replace(/\s+/g, ' ').trim();
-  const bare = (r: { code: string }) => r.code.toLowerCase() === fam.toLowerCase();
-  let sibs = same.filter((r) => r === main || !(bare(r) || bare(main)) || cut(r) === cut(main));
+  // Only codes the catalog names the same up to the colour word are one model (11 Dec: KZ-070, a jogger, got KZ-016 and
+  // KZ-017, another pair of trousers, as "its colours" and all three were drawn as joggers — "KZ-" is a brand, the
+  // number is the model). This also covers the bare code above.
+  let sibs = same.filter((r) => r === main || cut(r) === cut(main));
   // Max 2026-12-10 on D02: "ขายสองสีต้องโชว์สองสี" — its other colour is D01, a code of its own. Codes that differ only
   // in the last digit are colours of one model when the catalog names them the same up to the colour word.
   const stem = lastDigitFamily(code);

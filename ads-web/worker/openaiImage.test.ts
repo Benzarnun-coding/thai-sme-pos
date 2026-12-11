@@ -154,4 +154,11 @@ test('colours: a bare code is the model\'s first colour (2003, E200), but not an
   assert.deepEqual((await colourSet(d1, 'D02', photo)).map((x) => `${x.code} ${x.colour}`), ['D02 มิดไนท์', 'D01 กรม']);
   assert.deepEqual(await colourSet(d1, 'D03', photo), []); // another cut
   assert.deepEqual(await colourSet(d1, '803', photo), []);
+  // 11 Dec: "KZ-" is a brand and the number the model — KZ-070 (jogger) is not a colour of KZ-016 / KZ-017.
+  for (const [c, n] of [
+    ['KZ-016', 'KZ-016 กางเกงวอร์ม เอวยืด สีเทาอ่อน'], ['KZ-017', 'KZ-017 กางเกงวอร์ม เอวยืด สีเทาเข้ม'],
+    ['KZ-070', 'KZ-070 กางเกงวอร์มผู้ชาย KZ ขายาว เอวยืด คล่องตัว ขาจั้ม ดีไซน์เรียบเท่ สีดำ'],
+  ]) raw.prepare('INSERT INTO catalog VALUES (?, ?)').run(c, n);
+  assert.deepEqual(await colourSet(d1, 'KZ-070', photo), []);
+  assert.deepEqual((await colourSet(d1, 'KZ-016', photo)).map((x) => x.code), ['KZ-016', 'KZ-017']);
 });

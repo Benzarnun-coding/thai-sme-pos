@@ -295,6 +295,8 @@ Still by hand in phase 1: making the pictures, Max's ✅ per ad, closing the sal
     The same evening the first picture after the deploy (301/4) had three true colours and poses but no price: the
     rewrite, which can't see the task line, had turned "only a price the task gives" into "no price". The price is now
     settled before the rewrite (`priceLine(product, task)`: web promo, else the task's "ราคาบนภาพ: …", else none).
+    Same night: KZ-070 (a jogger) was drawn with KZ-016 / KZ-017 as "its colours" (other trousers; "KZ-" is a brand).
+    Codes of one family are colours of one model only when the catalog names them the same up to the colour word.
 14. **The test campaign is named with the test price** (Benz 2026-11-30; `testCampaignName` in `worker/grokAds.ts`): the
     copy used to keep the template campaign's name, so the 3-for-549 price test of Ni9-1 ran as "ni9 ผ้าสี 3ตัว499 ฿400
     ชุด#33 (Grok)" and costing (`tiersFromName`) read 499 from it. `launchSet` now renames the new campaign: the
