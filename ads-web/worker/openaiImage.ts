@@ -241,8 +241,14 @@ export function colourLine(cs: { colour: string }[]): string {
   return `ภาพนี้ต้องโชว์ ${cs.length} สีของรุ่นนี้เรียงกัน: ${list} — แต่ละตัวต้องเหมือนรูปจริงของสีนั้น (สีผ้า ทรง ตะเข็บ ป้าย) พร้อมชื่อสีกำกับใต้แต่ละตัว ลูกค้าต้องเห็นจากภาพเลยว่ามีกี่สี ราคาเดียวกันทุกสี (ข้อนี้ทับข้อความเรื่องสีเดียวในส่วนอื่นของ prompt)\nท่าทาง (สำคัญ ห้ามยืนท่าเดียวกันทุกตัว): ${how} · ครอปจากเอวลงถึงรองเท้า รองเท้าผ้าใบขาว`;
 }
 
-/** The product and up to two other colours of its model, each with its real photo. Falls back to the product alone. */
-export async function colourSet(db: D1Database, code: string, getPhoto: Photo): Promise<{ code: string; colour: string; photo: { data: Uint8Array; mime: string } }[]> {
+/** "D01" / "D02", "NC14" / "NC15": codes without a separator whose last digit is the colour. */
+const lastDigitFamily = (code: string) => (/[-/]/.test(code) ? null : /^(.*\d)\d$/.exec(code)?.[1] ?? null);
+
+/**
+ * The product and up to two other colours of its model, each with what `get` finds for it (its real photo, or just
+ * "has one"); a colour `get` finds nothing for is skipped. Falls back to nothing when the model has one colour.
+ */
+export async function colourPick<T>(db: D1Database, code: string, get: (db: D1Database, code: string) => Promise<T | null | false | undefined>): Promise<{ code: string; colour: string; got: T }[]> {
   // The bare code is a colour too when it is the same jeans (Benz 2026-12-10: 2003 = มิดไนท์ next to 2003-1 / 2003-2,
   // E200 next to E200/2…; before, those models always got one colour). "444" (long jeans) next to "444/1" (shorts)
   // is another product: same words before the colour, or left out.
@@ -253,13 +259,26 @@ export async function colourSet(db: D1Database, code: string, getPhoto: Photo): 
   if (!main) return [];
   const cut = (r: { code: string; name: string }) => r.name.slice(r.name.indexOf(r.code) === 0 ? r.code.length : 0).split(/สี/)[0].replace(/\s+/g, ' ').trim();
   const bare = (r: { code: string }) => r.code.toLowerCase() === fam.toLowerCase();
-  const sibs = same.filter((r) => r === main || !(bare(r) || bare(main)) || cut(r) === cut(main));
+  let sibs = same.filter((r) => r === main || !(bare(r) || bare(main)) || cut(r) === cut(main));
+  // Max 2026-12-10 on D02: "ขายสองสีต้องโชว์สองสี" — its other colour is D01, a code of its own. Codes that differ only
+  // in the last digit are colours of one model when the catalog names them the same up to the colour word.
+  const stem = lastDigitFamily(code);
+  if (sibs.length < 2 && stem && cut(main).length >= 8 && colourOf(main.name)) {
+    const near = await db.prepare(`SELECT code, min(name) AS name FROM catalog WHERE code LIKE ?1 GROUP BY code`).bind(`${stem}_`).all<{ code: string; name: string }>().then((r) => r.results).catch(() => [] as { code: string; name: string }[]);
+    const mates = near.filter((r) => r.code.toLowerCase() !== code.toLowerCase() && lastDigitFamily(r.code)?.toLowerCase() === stem.toLowerCase() && cut(r) === cut(main) && colourOf(r.name));
+    if (mates.length) sibs = [main, ...mates];
+  }
   if (sibs.length < 2) return [];
-  const out: { code: string; colour: string; photo: { data: Uint8Array; mime: string } }[] = [];
+  const out: { code: string; colour: string; got: T }[] = [];
   for (const c of pickColours(main, sibs, 5)) {
     if (out.length >= 3) break;
-    const photo = await getPhoto(db, c.code).catch(() => null);
-    if (photo) out.push({ ...c, photo });
+    const got = await get(db, c.code).catch(() => null);
+    if (got) out.push({ ...c, got });
   }
   return out;
+}
+
+/** The product and up to two other colours of its model, each with its real photo. Falls back to the product alone. */
+export async function colourSet(db: D1Database, code: string, getPhoto: Photo): Promise<{ code: string; colour: string; photo: { data: Uint8Array; mime: string } }[]> {
+  return (await colourPick(db, code, getPhoto)).map(({ got, ...c }) => ({ ...c, photo: got }));
 }

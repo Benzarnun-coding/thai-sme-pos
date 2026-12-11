@@ -131,6 +131,14 @@ test('a turned-down post gets a new picture first, once per product, until the A
   assert.match((await redoTasks(d1))[0].text, /ชุด#89 ที่ทีมตีกลับ .*ไม่ผ่าน 501\/1/);
   await d1.prepare(`INSERT INTO creative_candidates (code, created_by, created_at) VALUES ('501/1', 'ai', ?1)`).bind(at(1)).run();
   assert.deepEqual((await redoTasks(d1)).map((t) => t.code), ['444/1']);
+  // 10 Dec: "ราคาไม่ผ่าน ตั้งตัวเลขไม่น่าซื้อ" was about the caption; as a picture task it made the AI invent a price.
+  await d1.prepare(`INSERT INTO team_notes (id, channel, author, text, kind, instruction, at, code, set_id, verdict) VALUES ('7', 'c1', 'max', 'ราคาไม่ผ่าน ตั้งตัวเลขไม่น่าซื้อ', 'caption', 'ห้ามลงราคาเลขแปลก', ?1, '301/3', 112, 'reject')`).bind(at(2)).run();
+  await d1.prepare(`UPDATE team_notes SET instruction = 'ต้องเห็นลายกระเป๋าหลังชัด' WHERE id = '3'`).run();
+  const tasks = await redoTasks(d1);
+  assert.deepEqual(tasks.map((t) => t.code), ['444/1', '301/3']);
+  assert.match(tasks[0].text, /"ไม่ผ่าน 444\/1" สิ่งที่ต้องทำ: ต้องเห็นลายกระเป๋าหลังชัด/);
+  assert.match(tasks[1].text, /ชุด#112 .*ทีมติเรื่องแคปชัน.*ห้ามแต่งราคา/);
+  assert.doesNotMatch(tasks[1].text, /ไม่น่าซื้อ|ต้องแก้ทุกข้อ/);
 });
 
 test('rejectModal: ❌ on a proposal asks what to fix, in one required box Discord accepts', async () => {

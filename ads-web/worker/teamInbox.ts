@@ -177,20 +177,30 @@ export async function teamStopFor(env: any): Promise<TeamStop> {
 /**
  * Posts the team turned down get a new picture first (Benz 2026-12-10: "ปล่อยวิ่งแต่ก็ทำโพสต์ใหม่ได้เลย"): one task per
  * product with a "ไม่ผ่าน" in the last 7 days and no AI picture of it made since, oldest note first. The task line
- * carries what was wrong; the product's own notes reach the prompt through teamInstructions.
+ * carries what to fix (the sorted instruction, else the person's words); the product's own notes reach the prompt
+ * through teamInstructions. A "no" that was about the caption or its price still gets a new picture (a new post set
+ * needs one), but its words stay out of the picture's task: 10 Dec "ราคาไม่ผ่าน ตั้งตัวเลขไม่น่าซื้อ" + "ต้องแก้ทุกข้อ"
+ * made the image AI invent "750 บาท" on 301/3.
  */
 export async function redoTasks(db: D1Database): Promise<{ code: string; key: string; text: string }[]> {
+  type Row = { code: string; text: string; instruction: string | null; kind: string; set_id: number | null; at: string };
   const { results } = await db.prepare(
-    `SELECT n.code, n.text, n.set_id, n.at FROM team_notes n
+    `SELECT n.code, n.text, n.instruction, n.kind, n.set_id, n.at FROM team_notes n
      WHERE n.verdict = 'reject' AND n.code != '' AND n.active = 1 AND n.at >= datetime('now', '-7 days')
        AND NOT EXISTS (SELECT 1 FROM creative_candidates c WHERE c.created_by = 'ai' AND lower(c.code) = lower(n.code) AND c.created_at > n.at)
      ORDER BY n.at`,
-  ).all<{ code: string; text: string; set_id: number | null; at: string }>().catch(() => ({ results: [] as { code: string; text: string; set_id: number | null; at: string }[] }));
-  const seen = new Set<string>();
-  return results.filter((r) => !seen.has(r.code.toLowerCase()) && seen.add(r.code.toLowerCase())).map((r) => ({
-    code: r.code, key: 'team',
-    text: `ทำใหม่แทนภาพ${r.set_id ? ` ชุด#${r.set_id}` : ''} ที่ทีมตีกลับ — ทีมบอกว่า: "${r.text.slice(0, 300)}" ภาพนี้ต้องแก้ทุกข้อที่ทีมติ`,
-  }));
+  ).all<Row>().catch(() => ({ results: [] as Row[] }));
+  // One task per product: every picture note of it together; caption-only when nobody faulted the picture.
+  const by = new Map<string, Row[]>();
+  for (const r of results) by.set(r.code.toLowerCase(), [...(by.get(r.code.toLowerCase()) ?? []), r]);
+  return [...by.values()].map((rows) => {
+    const first = rows[0], set = first.set_id ? ` ชุด#${first.set_id}` : '';
+    const img = rows.filter((r) => r.kind !== 'caption');
+    if (!img.length) return { code: first.code, key: 'team', text: `ทำภาพใหม่แทนภาพ${set} ที่ทีมตีกลับ — ทีมติเรื่องแคปชัน/ราคาในแคปชัน ไม่ได้ติตัวภาพ ทำภาพตามกฎปกติ ราคาบนภาพใช้ตามที่ prompt ให้ไว้เท่านั้น ห้ามแต่งราคาหรือโปรเอง` };
+    const said = [...new Set(img.map((r) => r.text.slice(0, 300)))].map((t) => `"${t}"`).join(' · ');
+    const todo = [...new Set(img.map((r) => (r.instruction ?? '').trim()).filter((t, n) => t && t !== img[n].text.trim()))].join(' · ').slice(0, 900);
+    return { code: first.code, key: 'team', text: `ทำใหม่แทนภาพ${set} ที่ทีมตีกลับ — ทีมบอกว่า: ${said}${todo ? ` สิ่งที่ต้องทำ: ${todo}` : ''} ภาพนี้ต้องแก้ทุกข้อที่ทีมติ (ภาพเดิมไม่ได้แนบมา ให้ทำภาพใหม่ทั้งภาพจากรูปจริงที่แนบ)` };
+  });
 }
 
 // ---- ❌ on a proposal asks what to fix (Benz + Max 2026-12-10: Max approves every "(Grok)" post himself, and a "no"

@@ -366,9 +366,20 @@ export const GARMENT: Record<GarmentKind, { word: string; product: string }> = {
   bottom: { word: 'กางเกง', product: 'กางเกงยีนส์' },
   top: { word: 'เสื้อ', product: 'เสื้อ' },
 };
-export function adRules(kind: GarmentKind): string {
+export type ColourFact = { code: string; colour: string };
+/**
+ * How many colours this picture shows, said once and exactly (10 Dec: the prompt said "one colour only" and the line
+ * added for the attached photos said "three colours" — the AI dyed one pair three ways). `colours` = the real photos
+ * that will be attached (openaiImage.colourPick); undefined = not known here (the ad gate), the general rule.
+ */
+export function colourRule(colours?: ColourFact[]): string {
+  if (!colours) return 'ถ้าสินค้ามีหลายสี ให้โชว์ 2–3 สีเรียงกัน พร้อมชื่อสีกำกับ';
+  if (colours.length > 1) return `ภาพนี้แนบรูปจริง ${colours.length} สีของรุ่นนี้ (${colours.map((c) => `${c.code} สี${c.colour || '?'}`).join(', ')}): ต้องโชว์ครบทั้ง ${colours.length} สี คนละตัว พร้อมชื่อสีกำกับ แต่ละสีวาดจากรูปจริงของสีนั้น ห้ามเอาตัวเดียวมาเปลี่ยนสี และห้ามเพิ่มสีที่ไม่มีรูปแนบ`;
+  return `ภาพนี้แนบรูปจริงสีเดียว${colours[0]?.colour ? ` (สี${colours[0].colour})` : ''}: โชว์สีนี้สีเดียว ห้ามสร้างสีอื่นที่ไม่มีรูปจริง`;
+}
+export function adRules(kind: GarmentKind, colours?: ColourFact[]): string {
   const common = [
-    'ถ้าสินค้ามีหลายสี ให้โชว์ 2–3 สีเรียงกัน พร้อมชื่อสีกำกับ',
+    colourRule(colours),
     'ข้อความภาษาไทยบนภาพสั้น สะกดถูกทุกคำ',
   ];
   return (kind === 'top' ? [
@@ -385,21 +396,53 @@ export function adRules(kind: GarmentKind): string {
 /** The jeans rules (most products); use adRules(garmentKind(product)) where the product is known. */
 export const AD_RULES = adRules('bottom');
 
-export async function imagePrompt(db: D1Database, code: string, styleId: number): Promise<string> {
+/**
+ * The price line: the promo typed on the web. Without one, only a price the task line gives (the task list adds the
+ * catalog price for one piece) — never a number of the AI's own: 10 Dec "ถ้าไม่มีให้เว้นที่ไว้" got "750 บาท" on 301/3.
+ */
+export function priceLine(product: { promo: string }): string {
+  return product.promo
+    ? `ราคาบนภาพ (ตัวใหญ่ อ่านง่าย ตัวเลขเหลือง/ทองบนพื้นแดงหรือดำ ต้องตรงทุกตัวอักษร ห้ามมีราคาหรือโปรอื่นนอกจากนี้): "${product.promo}"`
+    : 'ราคา: ร้านยังไม่ได้ตั้งโปรของรุ่นนี้ในเว็บ — ใช้ได้เฉพาะราคาที่บรรทัด "งานของภาพนี้" ระบุไว้ (ถ้ามี) ถ้าไม่ได้ระบุ ห้ามใส่ราคาหรือโปรบนภาพ ห้ามแต่งตัวเลขเอง';
+}
+
+/** What the prompt is built from; `colours` = the real photos the image AI will get (this product first). */
+async function promptParts(db: D1Database, code: string, styleId: number) {
   const [product, card] = await Promise.all([listProducts(db, code, true).then((l) => l[0]), db.prepare('SELECT * FROM style_cards WHERE id = ?').bind(styleId).first<StyleCard>()]);
   if (!product) throw new BadRequest('ไม่พบรหัสสินค้านี้');
   if (!card) throw new BadRequest('ไม่พบสไตล์นี้');
-  return [
-    `ทำภาพโฆษณา Facebook (สี่เหลี่ยมจัตุรัส 1080×1080) ของ${GARMENT[garmentKind(product)].product}ในรูปที่แนบมา (${product.code} ${product.name})`,
+  const { colourPick } = await import('./openaiImage.ts');
+  const picked: ColourFact[] = (await colourPick(db, product.code, hasProductPhoto).catch(() => [])).map((c) => ({ code: c.code, colour: c.colour }));
+  const colours = picked.length > 1 ? picked : [{ code: product.code, colour: /สี\s*([^\s,()]+)/.exec(product.name)?.[1] ?? '' }];
+  // What the team said to the bot in Discord (teamInbox.ts), newest first.
+  const team = await teamInstructions(db, 'image', product.code);
+  const kind = garmentKind(product);
+  const base = [
+    `ทำภาพโฆษณา Facebook (สี่เหลี่ยมจัตุรัส 1080×1080) ของ${GARMENT[kind].product}ในรูปที่แนบมา (${product.code} ${product.name})`,
     `ห้ามเปลี่ยนตัวสินค้า: สีผ้า ทรง ตะเข็บ ป้าย ต้องเหมือนรูปที่แนบทุกประการ เปลี่ยนได้เฉพาะฉาก แสง มุม และองค์ประกอบรอบตัวสินค้า`,
-    `สไตล์: ${card.name} — ${card.note || 'ตามรูปตัวอย่างที่แนบ'}`,
+    `สไตล์: ${card.name} — ${card.note || 'ตามรูปตัวอย่างที่แนบ'}${team ? ' (ถ้าคำสั่งจากทีมด้านล่างขอฉาก/พื้นหลัง/มุมต่างจากสไตล์นี้ ให้ทำตามทีม)' : ''}`,
     // Benz 2026-11-09: a folded-jeans picture was rejected; what sells is the jeans worn, colours side by side, a big price.
-    adRules(garmentKind(product)),
-    product.promo ? `ราคาบนภาพ (ตัวใหญ่ อ่านง่าย ตัวเลขเหลือง/ทองบนพื้นแดงหรือดำ ต้องตรงทุกตัวอักษร): "${product.promo}"` : 'ราคา: ใช้ราคาตามที่ร้านแจ้งเท่านั้น ถ้าไม่มีให้เว้นที่ไว้',
+    adRules(kind, colours),
+    priceLine(product),
     'ไม่มีลายน้ำ ไม่มีโลโก้แบรนด์อื่น ห้ามอีโมจิไฟ 🔥',
-    // What the team said to the bot in Discord (teamInbox.ts), newest first.
-    await teamInstructions(db, 'image', product.code),
-  ].filter(Boolean).join('\n');
+  ].join('\n');
+  return { base, team, kind, colours };
+}
+
+export async function imagePrompt(db: D1Database, code: string, styleId: number): Promise<string> {
+  const p = await promptParts(db, code, styleId);
+  return [p.base, p.team].filter(Boolean).join('\n');
+}
+
+/**
+ * Lines of a rewritten prompt that fight what is added after it: "no back view" when the colour line (3 colours: the
+ * third turns round) or the team asks for the back; "only one colour / one model" when several colours are attached.
+ */
+export function dropClashes(prompt: string, colours: number, team: string): string {
+  let out = prompt;
+  if (colours > 2 || /หลัง/.test(team.replace(/พื้นหลัง|ฉากหลัง/g, ''))) out = out.replace(/\(?\s*(?:และ)?ห้าม(?:ใช้)?(?:ภาพ)?มุม(?:หัน)?หลัง[^\n()·]*\)?/g, '');
+  if (colours > 1) out = out.replace(/\(?[^\n()·]*(?:สีเดียว|นายแบบ 1 คน)[^\n()·]*\)?/g, '');
+  return out.replace(/[ \t]+\n/g, '\n').replace(/\n{2,}/g, '\n').trim();
 }
 
 // ---- judging ----
@@ -842,6 +885,9 @@ export async function checkImage(env: StudioEnv, id: number): Promise<ImageCheck
     content.push({ type: 'text', text: `สไตล์ที่ต้องการ: ${card.name} — ${card.note || '(ไม่มีคำอธิบาย)'}${refs.length ? ' · รูปตัวอย่างสไตล์:' : ''}` });
     for (const r of refs) content.push(imageBlock(r.thumb, r.mime));
   }
+  // Max 2026-12-10 asked for a lighter background on 501/1; the next picture did it and was marked "not the dark style".
+  const team = await teamInstructions(env.DB, 'image', c.code).catch(() => '');
+  if (team) content.push({ type: 'text', text: `${team}\nภาพที่ทำตามคำสั่งทีมข้างบนแล้วต่างจากสไตล์ตัวอย่าง (เช่น พื้นหลัง ฉาก มุม) ไม่ถือว่าผิดสไตล์: ให้ style_match ตามที่ทีมสั่ง และไม่ใช่เหตุให้ verdict เป็น check` });
   content.push({ type: 'text', text: `ภาพโฆษณาที่ต้องตรวจ:` }, imageBlock(c.full, c.mime));
   const promo = product?.promo || c.promo;
   content.push({ type: 'text', text: `ตรวจภาพโฆษณาแล้วตอบเป็น JSON เท่านั้น:
@@ -1054,7 +1100,9 @@ export async function releaseCandidate(db: D1Database, id: number): Promise<void
  * if the call fails, the fixed template.
  */
 export async function learnedImagePrompt(env: StudioEnv, code: string, styleId: number): Promise<{ prompt: string; learned: boolean; trying: string }> {
-  const base = await imagePrompt(env.DB, code, styleId);
+  const parts = await promptParts(env.DB, code, styleId);
+  const { team, kind, colours } = parts;
+  const base = [parts.base, team].filter(Boolean).join('\n');
   if (!env.ANTHROPIC_API_KEY) return { prompt: base, learned: false, trying: '' };
   const [tags, winners, reasons, real] = await Promise.all([
     imageTagStats(env.DB),
@@ -1066,9 +1114,18 @@ export async function learnedImagePrompt(env: StudioEnv, code: string, styleId: 
     realImageLessons(env.DB),
   ]);
   const tagLines = tags.map((t) => `- ${IMAGE_TAGS[t.dim]?.label ?? t.dim}: ${t.label} — โพสต์จริง ${t.posts} โพสต์${t.roas !== null ? ` ROAS ${t.roas.toFixed(2)} ค่าแอด ${Math.round(t.spend)}` : ''} · ในห้อง ชนะ ${t.wins} แพ้ ${t.losses}`).join('\n');
-  const kind = garmentKind((await listProducts(env.DB, code, true))[0] ?? { code });
+  // What must never be written against (10 Dec, the pictures made after Max's "ไม่ผ่าน": the rewrite said "one colour,
+  // no back view" from an old lesson while the team asked for the back pocket and three colours were attached).
+  const facts = [
+    `- จำนวนสี: ใช้ตามบรรทัด "ภาพนี้แนบรูปจริง…" ใน prompt ตั้งต้นเท่านั้น คงบรรทัดนั้นไว้ทั้งบรรทัด ห้ามเขียนเผื่อว่า "ถ้ามีสีเดียว…"`,
+    colours.length > 1 ? `- ท่าทาง: ระบบจะต่อท้ายท่าของแต่ละสีเอง (${colours.length > 2 ? 'ตัวที่สามหันหลังโชว์กระเป๋าหลัง' : 'หน้าตรง และเฉียงข้าง'}) จึงไม่ต้องกำหนดจำนวนนายแบบหรือท่ายืน และห้ามเขียน "ห้ามมุมหันหลัง"` : '',
+    team ? '- คำสั่งจากทีมชนะสถิติและบทเรียนทุกข้อด้านล่าง: ทีมขออะไร (เช่น เห็นกระเป๋าหลัง พื้นหลังสว่าง ตารางไซซ์) ต้องอยู่ใน prompt และห้ามมีข้อไหนขัด แม้สถิติจะบอกว่าแบบนั้นเคยแพ้' : '',
+    '- ราคา: ใช้ตามบรรทัดราคาใน prompt ตั้งต้นเท่านั้น ห้ามเพิ่มราคา โปร หรือตัวเลขอื่น',
+  ].filter(Boolean).join('\n');
   const out = await askClaude(env, `คุณเขียน prompt ให้ ChatGPT ทำภาพโฆษณา${GARMENT[kind].product}ของร้านเสื้อผ้าไทย จากสิ่งที่ร้านเรียนรู้มา สินค้าชิ้นนี้คือ${GARMENT[kind].product} ข้อความบนภาพต้องพูดถึง${GARMENT[kind].word}เท่านั้น`, [
-    { type: 'text', text: `prompt ตั้งต้น (ต้องคงกฎเรื่องห้ามเปลี่ยนสินค้า และกฎภาพโฆษณานี้ไว้เสมอ:\n${adRules(kind)}):\n${base}\n
+    { type: 'text', text: `prompt ตั้งต้น (ต้องคงกฎเรื่องห้ามเปลี่ยนสินค้า และกฎภาพโฆษณานี้ไว้เสมอ:\n${adRules(kind, colours)}):\n${base}\n
+## ข้อเท็จจริงของภาพรอบนี้ (ห้ามเขียนขัด)
+${facts}
 ${real ? `${real}
 ` : ''}## ภาพแบบไหนขายได้ (ป้ายภาพ × ROAS ของโพสต์ที่ยิงอยู่ ยอดแท็ก Meta 14 วัน; คุ้มทุน ~2.9) และชนะในห้องฝึก
 ${tagLines || '(ยังไม่มีข้อมูล)'}
@@ -1083,8 +1140,9 @@ ${reasons.map((r) => `- ${REASONS[r.reason] ?? r.reason}: ${r.n} ครั้ง
   const m = out ? /\{[\s\S]*\}/.exec(out.text) : null;
   try {
     const x = JSON.parse(m?.[0] ?? '');
-    const prompt = cleanText(x.prompt, 4000);
-    if (prompt.includes('ห้ามเปลี่ยน')) return { prompt, learned: true, trying: cleanText(x.trying, 300) };
+    const prompt = dropClashes(cleanText(x.prompt, 4000), colours.length, team);
+    // The team's words go in as they were said, after the rewrite (a rewrite may shorten or drop them).
+    if (prompt.includes('ห้ามเปลี่ยน')) return { prompt: [prompt, team].filter(Boolean).join('\n'), learned: true, trying: cleanText(x.trying, 300) };
   } catch { /* fall through to the template */ }
   return { prompt: base, learned: false, trying: '' };
 }

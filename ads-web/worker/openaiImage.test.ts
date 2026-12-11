@@ -146,4 +146,12 @@ test('colours: a bare code is the model\'s first colour (2003, E200), but not an
   assert.deepEqual((await colourSet(d1, '444/1', photo)).map((x) => x.code), ['444/1', '444/2']);
   assert.deepEqual(await colourSet(d1, '444', photo), []);
   assert.deepEqual(await colourSet(d1, '801', photo), []);
+  // Max 2026-12-10: D02 sells in two colours, the other one is D01. Same name up to the colour, last digit apart.
+  for (const [c, n] of [
+    ['D01', 'D01 กางเกงยีนส์ ทรงกระบอกเล็ก ผ้าไม่ยืด แบบซิป สีกรม'], ['D02', 'D02 กางเกงยีนส์ ทรงกระบอกเล็ก ผ้าไม่ยืด แบบซิป สีมิดไนท์'],
+    ['D03', 'D03 กางเกงยีนส์ ขาเดฟ ผ้ายืด สีดำ'], ['802', '802'], ['803', '803 กางเกงยีนส์ ขาสั้น สีดำ'],
+  ]) raw.prepare('INSERT INTO catalog VALUES (?, ?)').run(c, n);
+  assert.deepEqual((await colourSet(d1, 'D02', photo)).map((x) => `${x.code} ${x.colour}`), ['D02 มิดไนท์', 'D01 กรม']);
+  assert.deepEqual(await colourSet(d1, 'D03', photo), []); // another cut
+  assert.deepEqual(await colourSet(d1, '803', photo), []);
 });

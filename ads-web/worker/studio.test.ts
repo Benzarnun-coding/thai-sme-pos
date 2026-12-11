@@ -49,3 +49,23 @@ test('garment kind: tops get shirt rules, jeans keep the jeans rules (TS-03 came
   assert.doesNotMatch(adRules('top'), /ใส่กางเกงจริง/);
   assert.equal(AD_RULES, adRules('bottom'));
 });
+
+test('picture prompt: the colours are said once and exactly, and a rewrite cannot fight them or the team', async () => {
+  const { colourRule, adRules, dropClashes, priceLine } = await import('./studio.ts');
+  const three = [{ code: '801/3', colour: 'ดำ' }, { code: '801/2', colour: 'กรม' }, { code: '801/1', colour: 'มิดไนท์' }];
+  assert.match(colourRule(three), /แนบรูปจริง 3 สี.*801\/2 สีกรม.*ครบทั้ง 3 สี.*ห้ามเอาตัวเดียวมาเปลี่ยนสี/);
+  assert.match(colourRule([{ code: 'E100', colour: 'ดำ' }]), /สีเดียว \(สีดำ\).*ห้ามสร้างสีอื่น/);
+  assert.match(adRules('bottom', three), /แนบรูปจริง 3 สี/);
+  assert.doesNotMatch(adRules('bottom', three), /ถ้าสินค้ามีหลายสี/);
+  assert.match(adRules('bottom'), /ถ้าสินค้ามีหลายสี/); // the ad gate doesn't know the photos
+  // 10 Dec, 801/3: the rewrite said this while three colours were attached and the team wanted the back pocket.
+  const rewrite = 'ห้ามเปลี่ยนตัวสินค้า: สีผ้า ทรง ตะเข็บ\nภาพหลักยืนหันด้านหน้า ไม่เห็นหน้า ห้ามมุมหันหลังทั้งตัว เห็นทรงขา\nโชว์สีเรียงกัน (รุ่นนี้มีสีดำสีเดียว ให้ใช้สีดำสีเดียว ห้ามสร้างสีที่ไม่มีจริง)\nแถบล่าง: SIZE';
+  const out = dropClashes(rewrite, 3, '');
+  assert.doesNotMatch(out, /ห้ามมุมหันหลัง|สีเดียว/);
+  assert.match(out, /ห้ามเปลี่ยนตัวสินค้า[\s\S]*ภาพหลักยืนหันด้านหน้า[\s\S]*แถบล่าง: SIZE/);
+  assert.equal(dropClashes(rewrite, 1, ''), rewrite); // one colour, nobody asked for the back: untouched
+  assert.doesNotMatch(dropClashes(rewrite, 1, '- ต้องเห็นลายกระเป๋าหลังชัด'), /ห้ามมุมหันหลัง/);
+  assert.match(dropClashes(rewrite, 1, '- ใช้พื้นหลังโทนสว่าง'), /ห้ามมุมหันหลัง/); // "พื้นหลัง" is not the back view
+  assert.match(priceLine({ promo: '1 ตัว 189 · 3 ตัว 549' }), /"1 ตัว 189 · 3 ตัว 549"/);
+  assert.match(priceLine({ promo: '' }), /เฉพาะราคาที่บรรทัด "งานของภาพนี้" ระบุไว้.*ห้ามแต่งตัวเลขเอง/);
+});

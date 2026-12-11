@@ -280,6 +280,18 @@ Still by hand in phase 1: making the pictures, Max's ✅ per ad, closing the sal
     `AD_RULES` only knew jeans. `garmentKind` (name/code: กางเกง/ยีนส์ → bottom, else เสื้อ/shirt/TS- → top, else
     bottom) picks `adRules(kind)` in `imagePrompt`, `learnedImagePrompt` and the ad gate; tops: a person wearing it,
     different people if several, no jeans words or waist sizes, sizes only as the shop gives them.
+    **Pictures made after a "ไม่ผ่าน" came out wrong** (Benz 2026-12-11; 7 redo pictures of 10 Dec, 3 held by the
+    check): the prompt fought itself. Fixed in five places. (1) The prompt writer now knows which real photos will be
+    attached (`colourPick` with `hasProductPhoto`, no download) and says the number of colours once (`colourRule`);
+    before, the rewrite said "one colour only" and the line added at the call said "three" — the AI dyed one pair
+    three ways. (2) The team's notes beat old lessons: the rewrite is told so, `dropClashes` removes "ห้ามมุมหันหลัง" /
+    "สีเดียว" lines that fight the attached colours or a team note about the back, and the notes are appended word for
+    word after the rewrite. (3) `redoTasks`: one task per product with every picture note and its sorted instruction;
+    a "no" about the caption or its price still gets a new picture but its words stay out of the task ("ราคาไม่ผ่าน" +
+    "ต้องแก้ทุกข้อ" had made the AI invent "750 บาท"); without a web promo the prompt allows only a price the task
+    line gives (`priceLine`). (4) Codes that differ in the last digit with the same catalog name up to the colour are
+    one model (D01 / D02; `lastDigitFamily`), so D02 gets both real photos. (5) `checkImage` sees the team's notes: a
+    picture that follows them is not marked down for leaving the style card (Max's lighter background on 501/1).
 14. **The test campaign is named with the test price** (Benz 2026-11-30; `testCampaignName` in `worker/grokAds.ts`): the
     copy used to keep the template campaign's name, so the 3-for-549 price test of Ni9-1 ran as "ni9 ผ้าสี 3ตัว499 ฿400
     ชุด#33 (Grok)" and costing (`tiersFromName`) read 499 from it. `launchSet` now renames the new campaign: the
