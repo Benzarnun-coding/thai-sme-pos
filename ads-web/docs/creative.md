@@ -292,6 +292,9 @@ Still by hand in phase 1: making the pictures, Max's ✅ per ad, closing the sal
     line gives (`priceLine`). (4) Codes that differ in the last digit with the same catalog name up to the colour are
     one model (D01 / D02; `lastDigitFamily`), so D02 gets both real photos. (5) `checkImage` sees the team's notes: a
     picture that follows them is not marked down for leaving the style card (Max's lighter background on 501/1).
+    The same evening the first picture after the deploy (301/4) had three true colours and poses but no price: the
+    rewrite, which can't see the task line, had turned "only a price the task gives" into "no price". The price is now
+    settled before the rewrite (`priceLine(product, task)`: web promo, else the task's "ราคาบนภาพ: …", else none).
 14. **The test campaign is named with the test price** (Benz 2026-11-30; `testCampaignName` in `worker/grokAds.ts`): the
     copy used to keep the template campaign's name, so the 3-for-549 price test of Ni9-1 ran as "ni9 ผ้าสี 3ตัว499 ฿400
     ชุด#33 (Grok)" and costing (`tiersFromName`) read 499 from it. `launchSet` now renames the new campaign: the

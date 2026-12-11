@@ -136,7 +136,7 @@ export async function autoStyle(db: D1Database, wanted: number | null): Promise<
 export async function autoImage(
   env: ImageAiEnv,
   tasks: AutoTask[],
-  deps: { prompt: (code: string, styleId: number) => Promise<string>; productName: (code: string) => Promise<string>; check: (id: number) => Promise<unknown>; photo?: Photo },
+  deps: { prompt: (code: string, styleId: number, task: string) => Promise<string>; productName: (code: string) => Promise<string>; check: (id: number) => Promise<unknown>; photo?: Photo },
   now = new Date(),
 ): Promise<{ id: number; code: string; key: string; cost: number | null } | null> {
   // Round the clock (Benz 2026-12-11: "ให้มันรันต่อไปเรื่อยๆทั้งคืน"; it was 08:00–20:00 Bangkok). Nothing launches
@@ -159,7 +159,7 @@ export async function autoImage(
   }
   const styleId = await autoStyle(env.DB, s.style_id);
   if (!styleId) throw new Error('ยังไม่มีการ์ดสไตล์ (เพิ่มที่หน้าวัตถุดิบ)');
-  const prompt = `${await deps.prompt(task.code, styleId)}\n\nงานของภาพนี้: ${task.text}`;
+  const prompt = `${await deps.prompt(task.code, styleId, task.text)}\n\nงานของภาพนี้: ${task.text}`;
   const { bytes, cost } = await makeImageBytes(env, { code: task.code, style_id: styleId, prompt }, 'ai', deps.photo);
   const r = await env.DB.prepare(
     `INSERT INTO creative_candidates (kind, code, product_name, promo, style_id, thumb, full, mime, prompt, batch, created_by, created_at, hook)

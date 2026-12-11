@@ -397,17 +397,20 @@ export function adRules(kind: GarmentKind, colours?: ColourFact[]): string {
 export const AD_RULES = adRules('bottom');
 
 /**
- * The price line: the promo typed on the web. Without one, only a price the task line gives (the task list adds the
- * catalog price for one piece) — never a number of the AI's own: 10 Dec "ถ้าไม่มีให้เว้นที่ไว้" got "750 บาท" on 301/3.
+ * The price line: the promo typed on the web, else the price the picture's task gives ("ราคาบนภาพ: 1 ตัว 314" — the
+ * task list adds the catalog price for one piece), else no price at all — never a number of the AI's own: 10 Dec
+ * "ถ้าไม่มีให้เว้นที่ไว้" got "750 บาท" on 301/3. The price is settled here, before the rewrite: 11 Dec a rewrite that
+ * couldn't see the task turned "only a price the task gives" into "no price", and 301/4 came out without one.
  */
-export function priceLine(product: { promo: string }): string {
-  return product.promo
-    ? `ราคาบนภาพ (ตัวใหญ่ อ่านง่าย ตัวเลขเหลือง/ทองบนพื้นแดงหรือดำ ต้องตรงทุกตัวอักษร ห้ามมีราคาหรือโปรอื่นนอกจากนี้): "${product.promo}"`
-    : 'ราคา: ร้านยังไม่ได้ตั้งโปรของรุ่นนี้ในเว็บ — ใช้ได้เฉพาะราคาที่บรรทัด "งานของภาพนี้" ระบุไว้ (ถ้ามี) ถ้าไม่ได้ระบุ ห้ามใส่ราคาหรือโปรบนภาพ ห้ามแต่งตัวเลขเอง';
+export function priceLine(product: { promo: string }, task = ''): string {
+  const price = product.promo || /ราคาบนภาพ:\s*([^·\n]+)/.exec(task)?.[1]?.trim() || '';
+  return price
+    ? `ราคาบนภาพ (ตัวใหญ่ อ่านง่าย ตัวเลขเหลือง/ทองบนพื้นแดงหรือดำ ต้องตรงทุกตัวอักษร ห้ามมีราคาหรือโปรอื่นนอกจากนี้): "${price}"`
+    : 'ราคา: ร้านยังไม่ได้ตั้งราคา/โปรของรุ่นนี้ — ห้ามใส่ราคาหรือโปรบนภาพ ห้ามแต่งตัวเลขเอง';
 }
 
 /** What the prompt is built from; `colours` = the real photos the image AI will get (this product first). */
-async function promptParts(db: D1Database, code: string, styleId: number) {
+async function promptParts(db: D1Database, code: string, styleId: number, task = '') {
   const [product, card] = await Promise.all([listProducts(db, code, true).then((l) => l[0]), db.prepare('SELECT * FROM style_cards WHERE id = ?').bind(styleId).first<StyleCard>()]);
   if (!product) throw new BadRequest('ไม่พบรหัสสินค้านี้');
   if (!card) throw new BadRequest('ไม่พบสไตล์นี้');
@@ -423,14 +426,14 @@ async function promptParts(db: D1Database, code: string, styleId: number) {
     `สไตล์: ${card.name} — ${card.note || 'ตามรูปตัวอย่างที่แนบ'}${team ? ' (ถ้าคำสั่งจากทีมด้านล่างขอฉาก/พื้นหลัง/มุมต่างจากสไตล์นี้ ให้ทำตามทีม)' : ''}`,
     // Benz 2026-11-09: a folded-jeans picture was rejected; what sells is the jeans worn, colours side by side, a big price.
     adRules(kind, colours),
-    priceLine(product),
+    priceLine(product, task),
     'ไม่มีลายน้ำ ไม่มีโลโก้แบรนด์อื่น ห้ามอีโมจิไฟ 🔥',
   ].join('\n');
   return { base, team, kind, colours };
 }
 
-export async function imagePrompt(db: D1Database, code: string, styleId: number): Promise<string> {
-  const p = await promptParts(db, code, styleId);
+export async function imagePrompt(db: D1Database, code: string, styleId: number, task = ''): Promise<string> {
+  const p = await promptParts(db, code, styleId, task);
   return [p.base, p.team].filter(Boolean).join('\n');
 }
 
@@ -902,7 +905,7 @@ export async function checkImage(env: StudioEnv, id: number): Promise<ImageCheck
  "tags": {
  ${TAGS_SPEC}
  }}
-เข้มงวดเรื่องสินค้า: ลูกค้าที่ได้ของไม่ตรงรูปจะขอคืน ถ้าไม่แน่ใจให้ verdict เป็น check` });
+เข้มงวดเรื่องสินค้า: ลูกค้าที่ได้ของไม่ตรงรูปจะขอคืน ถ้าไม่แน่ใจให้ verdict เป็น check ข้อความใน JSON เขียนเป็นภาษาไทยเสมอ` });
   const lessons = await checkerLessons(env.DB).catch(() => []);
   if (lessons.length) content.push({ type: 'text', text: `บทเรียนจากกรรมการ (ที่ผ่านมาคุณปล่อยผ่านแต่คนตีตก — เข้มขึ้นในจุดนี้):\n${lessons.map((l) => `- ${l}`).join('\n')}` });
   const out = await askClaude(env, 'คุณตรวจภาพโฆษณาของร้านยีนส์ไทยก่อนลงโฆษณา ตอบตามสิ่งที่เห็นในภาพเท่านั้น', content, 8000, 'medium');
@@ -1099,8 +1102,8 @@ export async function releaseCandidate(db: D1Database, id: number): Promise<void
  * this time (asking for one tag value that has little data yet), so the room keeps learning. Without an API key, or
  * if the call fails, the fixed template.
  */
-export async function learnedImagePrompt(env: StudioEnv, code: string, styleId: number): Promise<{ prompt: string; learned: boolean; trying: string }> {
-  const parts = await promptParts(env.DB, code, styleId);
+export async function learnedImagePrompt(env: StudioEnv, code: string, styleId: number, task = ''): Promise<{ prompt: string; learned: boolean; trying: string }> {
+  const parts = await promptParts(env.DB, code, styleId, task);
   const { team, kind, colours } = parts;
   const base = [parts.base, team].filter(Boolean).join('\n');
   if (!env.ANTHROPIC_API_KEY) return { prompt: base, learned: false, trying: '' };
@@ -1120,7 +1123,7 @@ export async function learnedImagePrompt(env: StudioEnv, code: string, styleId: 
     `- จำนวนสี: ใช้ตามบรรทัด "ภาพนี้แนบรูปจริง…" ใน prompt ตั้งต้นเท่านั้น คงบรรทัดนั้นไว้ทั้งบรรทัด ห้ามเขียนเผื่อว่า "ถ้ามีสีเดียว…"`,
     colours.length > 1 ? `- ท่าทาง: ระบบจะต่อท้ายท่าของแต่ละสีเอง (${colours.length > 2 ? 'ตัวที่สามหันหลังโชว์กระเป๋าหลัง' : 'หน้าตรง และเฉียงข้าง'}) จึงไม่ต้องกำหนดจำนวนนายแบบหรือท่ายืน และห้ามเขียน "ห้ามมุมหันหลัง"` : '',
     team ? '- คำสั่งจากทีมชนะสถิติและบทเรียนทุกข้อด้านล่าง: ทีมขออะไร (เช่น เห็นกระเป๋าหลัง พื้นหลังสว่าง ตารางไซซ์) ต้องอยู่ใน prompt และห้ามมีข้อไหนขัด แม้สถิติจะบอกว่าแบบนั้นเคยแพ้' : '',
-    '- ราคา: ใช้ตามบรรทัดราคาใน prompt ตั้งต้นเท่านั้น ห้ามเพิ่มราคา โปร หรือตัวเลขอื่น',
+    '- ราคา: คงบรรทัดราคาใน prompt ตั้งต้นไว้ทั้งบรรทัดตามเดิม ห้ามเพิ่มราคา โปร หรือตัวเลขอื่น (รวมถึงไซซ์ที่ร้านไม่ได้ให้มา)',
   ].filter(Boolean).join('\n');
   const out = await askClaude(env, `คุณเขียน prompt ให้ ChatGPT ทำภาพโฆษณา${GARMENT[kind].product}ของร้านเสื้อผ้าไทย จากสิ่งที่ร้านเรียนรู้มา สินค้าชิ้นนี้คือ${GARMENT[kind].product} ข้อความบนภาพต้องพูดถึง${GARMENT[kind].word}เท่านั้น`, [
     { type: 'text', text: `prompt ตั้งต้น (ต้องคงกฎเรื่องห้ามเปลี่ยนสินค้า และกฎภาพโฆษณานี้ไว้เสมอ:\n${adRules(kind, colours)}):\n${base}\n

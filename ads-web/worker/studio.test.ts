@@ -67,5 +67,9 @@ test('picture prompt: the colours are said once and exactly, and a rewrite canno
   assert.doesNotMatch(dropClashes(rewrite, 1, '- ต้องเห็นลายกระเป๋าหลังชัด'), /ห้ามมุมหันหลัง/);
   assert.match(dropClashes(rewrite, 1, '- ใช้พื้นหลังโทนสว่าง'), /ห้ามมุมหันหลัง/); // "พื้นหลัง" is not the back view
   assert.match(priceLine({ promo: '1 ตัว 189 · 3 ตัว 549' }), /"1 ตัว 189 · 3 ตัว 549"/);
-  assert.match(priceLine({ promo: '' }), /เฉพาะราคาที่บรรทัด "งานของภาพนี้" ระบุไว้.*ห้ามแต่งตัวเลขเอง/);
+  // 11 Dec, 301/4: no web promo, the task carried the catalog price, the picture came out with none.
+  assert.match(priceLine({ promo: '' }, 'นายแบบคนเดียว พื้นหลังเรียบ ราคาใหญ่ · ราคาบนภาพ: 1 ตัว 314'), /"1 ตัว 314"/);
+  assert.match(priceLine({ promo: '3 ตัว 549' }, '· ราคาบนภาพ: 1 ตัว 314'), /"3 ตัว 549"/);
+  assert.match(priceLine({ promo: '' }, 'ทำใหม่แทนภาพ ชุด#112 · ราคา: ยังไม่มีโปรในเว็บ'), /ห้ามใส่ราคาหรือโปรบนภาพ ห้ามแต่งตัวเลขเอง/);
+  assert.match(priceLine({ promo: '' }), /ห้ามใส่ราคาหรือโปรบนภาพ/);
 });

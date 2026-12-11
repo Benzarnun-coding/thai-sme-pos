@@ -560,7 +560,7 @@ async function studioImages(env: Env): Promise<void> {
       let tasks = [...(await redoTasks(env.DB)), ...b.tasks];
       for (let i = 0; i < IMAGES_PER_RUN && tasks.length; i++) {
         const one = await imageAi.autoImage(ai, tasks, {
-          prompt: (code, styleId) => studio.learnedImagePrompt(env, code, styleId).then((r) => r.prompt),
+          prompt: (code, styleId, task) => studio.learnedImagePrompt(env, code, styleId, task).then((r) => r.prompt),
           productName: (code) => studio.listProducts(env.DB, code, true).then((l) => l[0]?.name ?? ''),
           check: (id) => studio.checkImage(env, id),
         });
