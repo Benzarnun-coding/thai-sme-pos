@@ -1137,7 +1137,7 @@ tr:hover .po-label-btn { opacity: 1; }
 .stock-grid thead th:first-child { z-index: 3; }
 
 /* ---------- สั่งของ v4 (Benz 2026-12-08: less on screen — one tab at a time, one main button per tab) ---------- */
-.app.orders { max-width: 760px; }
+.app.orders { max-width: 1100px; } /* idea #47: 760 was too small on a wide screen */
 .po-home { margin-top: 12px; }
 label.button.po-upload { width: 100%; min-height: 52px; font-size: 16px; font-weight: 600; background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 label.button.po-upload:hover { background: var(--accent-hover); }
