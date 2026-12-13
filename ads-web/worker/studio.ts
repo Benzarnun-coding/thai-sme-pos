@@ -9,6 +9,7 @@ import { nameHasFamily } from './postIdeas.ts';
 import { chatVoice } from './grokLoop.ts';
 import { loadLessons, lessonsPrompt } from './realLessons.ts';
 import { TASK_LABEL } from './grokTasks.ts';
+import { addressUsage } from './addressReader.ts';
 
 export interface StudioEnv {
   DB: D1Database;
@@ -16,6 +17,8 @@ export interface StudioEnv {
   ANTHROPIC_WORKSPACE_ID?: string;
   /** model for the caption agent; default claude-opus-5-5 */
   STUDIO_AI_MODEL?: string;
+  /** model for the pair judge and the ad screening (CHEAP_JOBS); default claude-haiku-5-5 */
+  STUDIO_CHEAP_MODEL?: string;
 }
 
 /** The hooks a caption may lead with; the agent tags each caption with one so win rates can be counted per hook. */
@@ -297,20 +300,40 @@ export function parseCaptions(text: string): { hook: string; text: string }[] {
   return arr.map((x: any) => ({ hook: HOOKS[String(x?.hook)] && x.hook !== 'real' ? String(x.hook) : 'lifestyle', text: cleanText(x?.text, 2000) })).filter((x) => x.text);
 }
 
-/** One Claude call (Messages API); content may hold images. Returns the text and token counts. */
-export async function askClaude(env: StudioEnv, system: string, content: unknown, maxTokens: number, effort: 'low' | 'medium' | 'high'): Promise<{ text: string; input: number; output: number }> {
+/** What a Claude call in the room is for; the month's AI bill is split by it (audit action `studio.ai`). */
+export type StudioJob = 'judge' | 'screen' | 'check' | 'pair' | 'caption' | 'prompt' | 'tag' | 'playbook' | 'refine' | 'inbox' | 'other';
+
+/** Jobs that only pick between pictures or tick a short list run on the cheap model (Benz 2026-12-13: 1–13 Dec the
+ *  room spent ~70 USD on Opus, 711 pair verdicts and ~290 screenings among it). The product check, captions and
+ *  prompts stay on the strong one: a wrong product in a picture means returns. */
+export const CHEAP_JOBS: ReadonlySet<StudioJob> = new Set(['judge', 'screen']);
+
+export function studioModel(env: Pick<StudioEnv, 'STUDIO_AI_MODEL' | 'STUDIO_CHEAP_MODEL'>, job: StudioJob): string {
+  return CHEAP_JOBS.has(job) ? env.STUDIO_CHEAP_MODEL || 'claude-haiku-5-5' : env.STUDIO_AI_MODEL || 'claude-opus-5-5';
+}
+
+const countImages = (content: unknown): number => (Array.isArray(content) ? content.filter((c: any) => c?.type === 'image').length : 0);
+
+/** One Claude call (Messages API); content may hold images. Returns the text and token counts, and leaves one audit
+ *  row (actor ai, action studio.ai, target = the job) with model, tokens, pictures and USD — also for a call whose
+ *  answer couldn't be used, since it was billed. */
+export async function askClaude(env: StudioEnv, system: string, content: unknown, maxTokens: number, effort: 'low' | 'medium' | 'high', job: StudioJob = 'other'): Promise<{ text: string; input: number; output: number }> {
   if (!env.ANTHROPIC_API_KEY) throw new BadRequest('ยังไม่ได้ตั้ง ANTHROPIC_API_KEY');
+  const model = studioModel(env, job);
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json', ...(env.ANTHROPIC_WORKSPACE_ID ? { 'anthropic-workspace-id': env.ANTHROPIC_WORKSPACE_ID } : {}) },
-    body: JSON.stringify({ model: env.STUDIO_AI_MODEL || 'claude-opus-5-5', max_tokens: maxTokens, output_config: { effort }, system, messages: [{ role: 'user', content }] }),
+    body: JSON.stringify({ model, max_tokens: maxTokens, output_config: { effort }, system, messages: [{ role: 'user', content }] }),
   });
   const body: any = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`AI ${res.status}: ${body?.error?.message ?? res.statusText}`);
+  const usage = addressUsage(model, body.usage, countImages(content));
+  await Promise.resolve().then(() => env.DB.prepare('INSERT INTO audit (at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)')
+    .bind(new Date().toISOString(), 'ai', 'studio.ai', job, JSON.stringify(usage)).run()).catch(() => null);
   if (body.stop_reason === 'refusal') throw new Error('AI ปฏิเสธคำขอนี้');
   const text = (body.content ?? []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n');
   if (!text.trim()) throw new Error(`AI ไม่ได้ตอบข้อความ (stop: ${body.stop_reason ?? '?'})`);
-  return { text, input: body.usage?.input_tokens ?? 0, output: body.usage?.output_tokens ?? 0 };
+  return { text, input: usage.input_tokens, output: body.usage?.output_tokens ?? 0 };
 }
 
 /** `use` = write with this playbook instead of the live one (a playbook trial's draft or its base). */
@@ -321,7 +344,7 @@ export async function generateCaptions(env: StudioEnv, code: string, n: number, 
   const count = Math.min(10, Math.max(2, n || 6));
   const p = await captionPrompt(env.DB, product, count, use);
   await seedRealCaptions(env.DB).catch(() => 0);
-  const { text, input, output } = await askClaude(env, p.system, p.user, 16000, 'medium');
+  const { text, input, output } = await askClaude(env, p.system, p.user, 16000, 'medium', 'caption');
   const captions = parseCaptions(text);
   if (!captions.length) throw new Error('AI ไม่ได้ให้แคปชันเลย');
   const batch = crypto.randomUUID();
@@ -763,7 +786,7 @@ export async function analyzePosts(env: StudioEnv, user: string): Promise<Analys
 {"findings": [{"point": "<สิ่งที่โพสต์ขายดีทำต่างจากโพสต์ขายไม่ดี 1 ข้อ>", "evidence": "<อ้างโพสต์ที่เท่าไหร่ ROAS เท่าไหร่>"}],
  "playbook": "<คู่มือเขียนแคปชันสำหรับ AI ภาษาไทย ไม่เกิน 25 บรรทัด: เสียงของร้าน, โครงแคปชันที่ได้ผล (บรรทัดแรก, การวางราคา/โปร, อีโมจิ, ความยาว, วิธีสั่ง), สิ่งที่ต้องมี, สิ่งที่ห้าม>"}
 findings 5–8 ข้อ ทุกข้อต้องมีหลักฐานจากตัวเลข ถ้าข้อมูลไม่พอสรุปข้อไหน ให้บอกตรงๆ ว่าไม่แน่ใจ อย่าแต่ง` });
-  const out = await askClaude(env, 'คุณเป็นนักวิเคราะห์โฆษณา Facebook ของร้านยีนส์ไทยที่ขายผ่านแชท ตอบตามข้อมูลที่ให้เท่านั้น', content, 16000, 'high');
+  const out = await askClaude(env, 'คุณเป็นนักวิเคราะห์โฆษณา Facebook ของร้านยีนส์ไทยที่ขายผ่านแชท ตอบตามข้อมูลที่ให้เท่านั้น', content, 16000, 'high', 'playbook');
   const m = /\{[\s\S]*\}/.exec(out.text);
   let parsed: any;
   try { parsed = JSON.parse(m?.[0] ?? ''); } catch { throw new Error('AI ตอบ JSON ที่อ่านไม่ได้'); }
@@ -908,7 +931,7 @@ export async function checkImage(env: StudioEnv, id: number): Promise<ImageCheck
 เข้มงวดเรื่องสินค้า: ลูกค้าที่ได้ของไม่ตรงรูปจะขอคืน ถ้าไม่แน่ใจให้ verdict เป็น check ข้อความใน JSON เขียนเป็นภาษาไทยเสมอ` });
   const lessons = await checkerLessons(env.DB).catch(() => []);
   if (lessons.length) content.push({ type: 'text', text: `บทเรียนจากกรรมการ (ที่ผ่านมาคุณปล่อยผ่านแต่คนตีตก — เข้มขึ้นในจุดนี้):\n${lessons.map((l) => `- ${l}`).join('\n')}` });
-  const out = await askClaude(env, 'คุณตรวจภาพโฆษณาของร้านยีนส์ไทยก่อนลงโฆษณา ตอบตามสิ่งที่เห็นในภาพเท่านั้น', content, 8000, 'medium');
+  const out = await askClaude(env, 'คุณตรวจภาพโฆษณาของร้านยีนส์ไทยก่อนลงโฆษณา ตอบตามสิ่งที่เห็นในภาพเท่านั้น', content, 8000, 'medium', 'check');
   const check = parseImageCheck(out.text);
   const tags = cleanTags(/\{[\s\S]*\}/.exec(out.text) ? JSON.parse(/\{[\s\S]*\}/.exec(out.text)![0])?.tags : null);
   // The gate: a product that clearly isn't ours never reaches the judges (staff can send it on anyway).
@@ -969,7 +992,7 @@ async function checkSet(env: StudioEnv, caption: string, imageId: number): Promi
   const out = await askClaude(env, 'คุณตรวจโพสต์โฆษณาของร้านยีนส์ไทยก่อนลง ตอบตามสิ่งที่เห็นเท่านั้น', [
     imageBlock(img.full, img.mime),
     { type: 'text', text: `แคปชันที่จะโพสต์คู่กับภาพนี้:\n${caption}\n\nภาพกับแคปชันไปด้วยกันไหม: สินค้าเดียวกัน ราคา/โปรบนภาพตรงกับในแคปชัน ไม่ขัดกัน ตอบ JSON เท่านั้น: {"match": true/false, "issues": "<สิ่งที่ขัดกัน หรือ ''>", "summary": "<1 ประโยค>"}` },
-  ], 4000, 'low');
+  ], 4000, 'low', 'pair');
   const m = /\{[\s\S]*\}/.exec(out.text);
   try { const x = JSON.parse(m?.[0] ?? ''); return { match: !!x.match, issues: cleanText(x.issues, 400), summary: cleanText(x.summary, 300) }; } catch { return null; }
 }
@@ -1036,7 +1059,7 @@ export async function tagMetaPosts(env: StudioEnv, force = false, batch = 6): Pr
     const content: unknown[] = [];
     results.forEach((r, i) => content.push({ type: 'text', text: `ภาพ ${i + 1}:` }, imageBlock(r.thumb, r.mime)));
     content.push({ type: 'text', text: `ติดป้ายแต่ละภาพโฆษณายีนส์ข้างบน ตอบเป็น JSON array ตามลำดับภาพเท่านั้น ${results.length} ช่อง: [{\n ${TAGS_SPEC}\n}]` });
-    const out = await askClaude(env, 'คุณติดป้ายภาพโฆษณาตามสิ่งที่เห็น เลือกค่าจากรายการที่ให้เท่านั้น', content, 6000, 'low');
+    const out = await askClaude(env, 'คุณติดป้ายภาพโฆษณาตามสิ่งที่เห็น เลือกค่าจากรายการที่ให้เท่านั้น', content, 6000, 'low', 'tag');
     const m = /\[[\s\S]*\]/.exec(out.text);
     let arr: any[] = [];
     try { arr = JSON.parse(m?.[0] ?? '[]'); } catch { throw new Error('AI ตอบ JSON ที่อ่านไม่ได้'); }
@@ -1139,7 +1162,7 @@ ${reasons.map((r) => `- ${REASONS[r.reason] ?? r.reason}: ${r.n} ครั้ง
 
 เขียน prompt ใหม่ 1 อัน: ใช้สิ่งที่ขายได้/ชนะเป็นหลัก เลี่ยงสาเหตุที่แพ้ และเลือก "ลองของใหม่" 1 อย่างจากป้ายที่ข้อมูลยังน้อย (โพสต์จริง + ชนะ/แพ้รวมกันน้อยกว่า 5) เพื่อให้ร้านได้เรียนรู้ ห้ามตัดกฎห้ามเปลี่ยนสินค้า ภาษาไทย ไม่เกิน 12 บรรทัด
 ตอบ JSON เท่านั้น: {"prompt": "<prompt>", "trying": "<สิ่งที่ลองใหม่รอบนี้ 1 บรรทัด>"}` },
-  ], 6000, 'low').catch(() => null);
+  ], 6000, 'low', 'prompt').catch(() => null);
   const m = out ? /\{[\s\S]*\}/.exec(out.text) : null;
   try {
     const x = JSON.parse(m?.[0] ?? '');

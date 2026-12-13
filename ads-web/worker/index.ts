@@ -129,6 +129,8 @@ export interface Env {
   CHAT_AI_MODEL?: string;
   /** ห้องฝึก caption agent model (worker/studio.ts); default claude-opus-5-5 */
   STUDIO_AI_MODEL?: string;
+  /** ห้องฝึก pair judge + ad screening model (studio.CHEAP_JOBS); default claude-haiku-5-5 */
+  STUDIO_CHEAP_MODEL?: string;
   /** Discord user IDs allowed to press the buttons (comma separated); empty = anyone in the channel */
   DISCORD_APPROVER_IDS?: string;
   /** Discord user IDs who upload Page365 (เคน from 2026-10-16, was มอส); tagged at 10:00 if the file is missing, may press the upload buttons */
@@ -245,7 +247,7 @@ async function runBrain(env: Env, trigger: string, opts: { dry?: boolean } = {})
   const pr = brain.brainPrompt(facts);
   // 4,000 tokens at high effort left the JSON cut off (1 Dec: two dry runs came back empty) → more room, and an empty
   // answer is an error, never an "ไม่ปรับอะไร" note in Discord.
-  const out = await studio.askClaude(env, pr.system, [{ type: 'text', text: pr.user }], 16000, 'high');
+  const out = await studio.askClaude(env, pr.system, [{ type: 'text', text: pr.user }], 16000, 'high', 'playbook');
   const plan = brain.parsePlan(out.text, new Set(facts.families.map((f) => f.family.toUpperCase())));
   if (!plan.summary) throw new Error(`สมองกลาง: AI ตอบไม่ครบ อ่านไม่ออก (${out.text.length} ตัวอักษร, ท้าย: ${out.text.slice(-120)}) — ลองใหม่`);
   const applied: string[] = [];
@@ -419,7 +421,7 @@ async function grokRevNoSubmit(i: any, env: Env, ctx: ExecutionContext): Promise
     } catch (err: any) {
       await editStudioMessage(env, messageId, `${head}\n⚠️ หยุดแคมไม่สำเร็จ (${String(err?.message ?? err).slice(0, 120)}) กดใหม่ได้ค่ะ`, grokAds.reviewButtons(setId));
     }
-    if (env.ANTHROPIC_API_KEY) await refineReject(env.DB, (system, content) => studio.askClaude(env, system, content, 800, 'low'), String(i.id), who, fix, post).catch(() => null);
+    if (env.ANTHROPIC_API_KEY) await refineReject(env.DB, (system, content) => studio.askClaude(env, system, content, 800, 'low', 'refine'), String(i.id), who, fix, post).catch(() => null);
   })());
   return json({ type: 7, data: { content: `${head}\n⏳ กำลังหยุดแอด…`.slice(0, 2000), components: [] } });
 }
@@ -437,7 +439,7 @@ async function grokNoSubmit(i: any, env: Env, ctx: ExecutionContext): Promise<Re
   const out = await saveReject(env.DB, { id: String(i.id), channel: String(i.channel_id ?? ''), set_id: setId, who, text: fix, at: new Date().toISOString() });
   if (!out.ok) return json({ type: 7, data: { content: `${before}\nตัดสินไปแล้วค่ะ`.slice(0, 2000), components: [] } });
   await audit(env.DB, `discord:${who}`, 'grokad.declined', String(setId), { fix });
-  if (env.ANTHROPIC_API_KEY) ctx.waitUntil(refineReject(env.DB, (system, content) => studio.askClaude(env, system, content, 800, 'low'), String(i.id), who, fix, post).catch((err) => console.error('refine reject', err)));
+  if (env.ANTHROPIC_API_KEY) ctx.waitUntil(refineReject(env.DB, (system, content) => studio.askClaude(env, system, content, 800, 'low', 'refine'), String(i.id), who, fix, post).catch((err) => console.error('refine reject', err)));
   return json({ type: 7, data: { content: `${before}\n❌ **ไม่ลง** — ${who}\n📝 ให้แก้: ${fix}\n🔁 ระบบจะทำภาพใหม่ของ ${out.code} ตามนี้ในรอบถัดไป แล้วส่งมาให้ดูอีกครั้งค่ะ`.slice(0, 2000), components: [] } });
 }
 
@@ -590,7 +592,7 @@ async function studioAdSteps(env: Env, cfg: Awaited<ReturnType<typeof grokAds.lo
   await grokAds.proposeStep(env, cfg, limit).catch((err) => console.error('grok propose', err));
   await remindWaiting(env).catch((err) => console.error('grok remind', err));
   // The team's replies to the bot in Discord, in case no webhook delivery came (teamInbox.ts).
-  await inboxStep(env as any, (system, content) => studio.askClaude(env, system, content, 800, 'low'), { stop: await teamStopFor(env) }).catch((err) => console.error('team inbox', err));
+  await inboxStep(env as any, (system, content) => studio.askClaude(env, system, content, 800, 'low', 'inbox'), { stop: await teamStopFor(env) }).catch((err) => console.error('team inbox', err));
   await autoGrok(env).catch(async (err) => { await audit(env.DB, 'autopilot', 'grokad.auto.error', 'grok_ads', { error: String(err?.message ?? err) }); });
   // New "(Grok)" campaigns (ours and hand-made) into the "experiment" stage: the scale up / down rules take them from here.
   // Campaigns a rule (or a person) switched off free their test slot.
@@ -1589,7 +1591,7 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   if (path === '/api/team-notes' && method === 'GET') return json({ notes: (await env.DB.prepare('SELECT * FROM team_notes ORDER BY at DESC LIMIT 50').all()).results });
   if (path === '/api/team-inbox/run' && method === 'POST') {
     if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
-    return json(await inboxStep(env as any, (system, content) => studio.askClaude(env, system, content, 800, 'low'), { force: true, stop: await teamStopFor(env) }).catch((err) => { throw new BadRequest(err?.message ?? String(err)); }));
+    return json(await inboxStep(env as any, (system, content) => studio.askClaude(env, system, content, 800, 'low', 'inbox'), { force: true, stop: await teamStopFor(env) }).catch((err) => { throw new BadRequest(err?.message ?? String(err)); }));
   }
   if ((m = /^\/api\/team-notes\/(\d+)\/off$/.exec(path)) && method === 'POST') { await env.DB.prepare('UPDATE team_notes SET active = 0 WHERE id = ?').bind(m[1]).run(); await audit(env.DB, user, 'team_note.off', m[1], {}); return json({ ok: true }); }
   // Daily ads digest: preview (nothing posted) / post now (owners).

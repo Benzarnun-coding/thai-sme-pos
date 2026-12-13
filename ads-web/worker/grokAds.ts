@@ -91,7 +91,7 @@ export async function aiJudgeImages(env: StudioEnv, calls = 3): Promise<number> 
       type: 'text',
       text: `ภาพโฆษณา Facebook ของร้านยีนส์ไทย (สินค้า ${A.code}) อันไหนน่าจะทำให้คนหยุดดูและทักแชทซื้อมากกว่า สินค้าในภาพต้องตรงกับของจริง (สี ทรง ตะเข็บ) ราคาบนภาพต้องอ่านออก ห้ามมีอีโมจิไฟ 🔥 ตอบ JSON เท่านั้น: {"winner": "A"|"B", "reason": "<เหตุที่อีกภาพแพ้: product_wrong|unreadable|style_off|fake|better>", "why": "<1 ประโยคภาษาไทย อันที่ชนะทำอะไรที่อีกอันไม่ทำ>"}`,
     });
-    const out = await askClaude(env, 'คุณเป็นกรรมการตัดสินภาพโฆษณา ตอบตามสิ่งที่เห็นเท่านั้น', content, 2000, 'low');
+    const out = await askClaude(env, 'คุณเป็นกรรมการตัดสินภาพโฆษณา ตอบตามสิ่งที่เห็นเท่านั้น', content, 2000, 'low', 'judge');
     const v = parseImageVerdict(out.text);
     if (!v) continue;
     await judge(env.DB, { a_id: a, b_id: b, winner_id: v.winner === 'A' ? a : b, reason: REASONS[v.reason] ? v.reason : 'better', note: v.why || null }, AI_JUDGE);
@@ -153,7 +153,7 @@ export async function adGate(env: StudioEnv, imageId: number, promo: string): Pr
   const out = await askClaude(env, 'คุณคัดภาพโฆษณา Facebook ของร้านเสื้อผ้าไทยก่อนลงแอด เข้มงวด ตอบตามสิ่งที่เห็นเท่านั้น', [
     imageBlock(img.full, img.mime),
     { type: 'text', text: `ตัดสินว่าภาพนี้ลงแอดได้ไหม ดูแค่ข้อหลักต่อไปนี้:\n1. มีคนใส่${g0.word}จริง (ไม่ใช่${g0.word}พับ วางเฉย ๆ หรือแขวน)\n2. มีราคาบนภาพ อ่านออกชัด${promo ? ` และไม่ขัดกับโปร "${promo}"` : ''}\n3. สินค้าในภาพเป็น${g0.product} ไม่ใช่สินค้าอื่น${kind === 'top' ? ' และข้อความบนภาพไม่ได้บอกว่าขายยีนส์/กางเกง' : ''}\n4. ไม่มีอีโมจิไฟ 🔥${many}\npass = true ถ้าผ่านครบทุกข้อหลัก ข้อรองต่อไปนี้ไม่ทำให้ตก แค่เขียนไว้ใน why ถ้าขาด: ${adRules(kind).replace(/\n/g, ' / ')}\nตอบ JSON เท่านั้น: {"pass": true/false, "why": "<1 ประโยคภาษาไทย: ถ้าตก บอกข้อหลักที่ขาด ถ้าผ่าน บอกข้อรองที่ควรปรับ (ถ้ามี)>"}` },
-  ], 1500, 'low');
+  ], 1500, 'low', 'screen');
   const g = parseGate(out.text);
   if (!g) return null;
   const cur = img.ai_check ? JSON.parse(img.ai_check) : {};
@@ -208,7 +208,7 @@ export async function captionForPicture(env: StudioEnv, code: string, imageId: n
   const out = await askClaude(env, `คุณเขียนแคปชันโพสต์ขายยีนส์ให้ร้าน PK Jeans ตามคู่มือนี้อย่างเคร่งครัด\n## คู่มือ\n${playbook.text}`, [
     imageBlock(img.full, img.mime),
     { type: 'text', text: `นี่คือภาพโฆษณาที่จะใช้ (สินค้า ${product.code} ${product.name}) เขียนแคปชัน 1 อันที่ตรงกับสิ่งที่เขียนบนภาพทุกอย่าง: รุ่น ผ้า สี ราคา โปร เงื่อนไข ใช้เฉพาะตัวเลขที่เห็นบนภาพ และเขียนเงื่อนไขโปรให้ตรงกับบนภาพคำต่อคำ (เช่น จำกัดกี่ตัว ราคาปกติ ส่งฟรีหรือไม่) ถ้าภาพไม่มีราคาให้ใช้: ${product.promo || 'ไม่ระบุราคา'} ห้ามใช้ 🔥${fix ? `\nแคปชันก่อนหน้าโดนตีกลับ:\n${fix.text}\nปัญหาที่ต้องแก้: ${fix.issues}` : ''} ตอบ JSON เท่านั้น: {"text": "<แคปชัน>"}` },
-  ], 3000, 'medium');
+  ], 3000, 'medium', 'caption');
   const m = /\{[\s\S]*\}/.exec(out.text);
   let text = '';
   try { text = String(JSON.parse(m?.[0] ?? '').text ?? '').trim().slice(0, 2000); } catch { return null; }

@@ -360,3 +360,19 @@ Captions: well under 100 THB/month. Images via staff's ChatGPT Plus: 0 extra. Im
 2. Image room (prompt writer + upload of ChatGPT results); `OPENAI_API_KEY` optional later.
 3. Pairing + learned page + weekly playbook proposal.
 4. Hand-off to the ads side (off until Benz switches it on).
+
+## AI cost of the room (Benz 2026-12-13)
+
+1–13 Dec the Console workspace `pkjeans-ads` reached $90 of its $100: ~$20 was the logged Haiku/Opus jobs (address
+reads $13, note shadow $6, chat < $1) and the rest (~$70, by difference — nothing was logged) the room's picture
+loop on `claude-opus-5-5` after the site started making pictures by itself on 8 Dec: 281 pictures → 289 product
+checks, ~289 screenings, 711 pair verdicts (2–3 pictures each), 125 captions, 174 caption × picture checks. OpenAI's
+bill for drawing them (~$28) is separate.
+
+- Every `askClaude` call now names its job (`judge` pair verdict, `screen` ad gate, `check` product check, `pair`
+  caption × picture, `caption`, `prompt`, `tag`, `playbook`, `refine`, `inbox`) and leaves an audit row: actor
+  `ai`, action `studio.ai`, target = the job, detail {model, input_tokens, output_tokens, images, usd}.
+  Month by job: `SELECT target, count(*), round(sum(detail ->> '$.usd'), 2) FROM audit WHERE action = 'studio.ai' AND at >= '2026-12-01' GROUP BY 1`.
+- `judge` and `screen` run on `claude-haiku-5-5` (var `STUDIO_CHEAP_MODEL` to change); everything else stays on
+  `STUDIO_AI_MODEL` (default `claude-opus-5-5`). Not yet compared: whether Haiku's verdicts agree with Opus's and
+  the human judges' — check `creative_judgements` (judge `ai-judge`) against people's picks after a week.

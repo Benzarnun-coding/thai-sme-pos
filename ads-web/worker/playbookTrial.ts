@@ -219,7 +219,7 @@ export async function aiJudgeStep(env: StudioEnv, t: Playbook): Promise<{ judged
     `## รูปแบบคำตอบ\nJSON array เท่านั้น: [{"pair": <เลขคู่>, "winner": "A"|"B", "reason": "<เหตุผลที่อีกอันแพ้ หนึ่งใน ${LOSER_REASONS.join('|')}>", "why": "<1 ประโยคภาษาไทย ไม่เกิน 120 ตัวอักษร: อันที่ชนะทำอะไรที่อีกอันไม่ทำ เจาะจง เช่น บรรทัดแรกบอกราคาแพ็ก 3 ตัว / อีกอันยาวเกินและไม่บอกวิธีสั่ง ห้ามตอบแค่ว่าดีกว่า>"}] ครบทุกคู่ ห้ามเสมอ`,
   ].filter(Boolean).join('\n\n');
   const user = pairs.map(([a, b], i) => `คู่ที่ ${i + 1} (สินค้า ${a.code})\nA: ${a.text}\nB: ${b.text}`).join('\n\n---\n\n');
-  const out = await askClaude(env, system, user, 4000, 'medium');
+  const out = await askClaude(env, system, user, 4000, 'medium', 'playbook');
   const verdicts = parseVerdicts(out.text, pairs.length);
   for (const v of verdicts) {
     const [a, b] = pairs[v.pair - 1];

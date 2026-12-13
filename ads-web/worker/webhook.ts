@@ -89,7 +89,7 @@ export async function receiveWebhook(req: Request, env: WebhookEnv, ctx: Executi
   ctx.waitUntil(import('./noteShadow.ts').then(({ shadowStep }) => shadowStep(env as any)).catch((err) => console.error('note shadow', err)));
   ctx.waitUntil(import('./teamInbox.ts').then(async ({ inboxStep, teamStopFor }) => {
     const { askClaude } = await import('./studio.ts');
-    await inboxStep(env as any, (system, content) => askClaude(env as any, system, content, 800, 'low'), { stop: await teamStopFor(env) });
+    await inboxStep(env as any, (system, content) => askClaude(env as any, system, content, 800, 'low', 'inbox'), { stop: await teamStopFor(env) });
   }).catch((err) => console.error('team inbox', err)));
   if (!notes.length) ctx.waitUntil(maybeSyncPurchases(env as any).catch((err) => console.error('capi', err)).then(() => sweepNotes(env as any))
     // Nothing to sweep: a few bills' accuracy check instead (fillAudit.ts, every 10 minutes at most).

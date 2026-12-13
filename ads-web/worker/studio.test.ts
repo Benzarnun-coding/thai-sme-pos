@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { HOOKS, parseCaptions, rankProducts } from './studio.ts';
+import { HOOKS, askClaude, parseCaptions, rankProducts, studioModel } from './studio.ts';
 
 test('captions: JSON inside chatter is read, unknown hooks fall back, empty texts dropped', () => {
   const out = parseCaptions('นี่คือแคปชัน:\n[{"hook":"price","text":"ยีนส์ 189"},{"hook":"xx","text":"ใส่ไปไหนก็ได้"},{"hook":"sizes","text":""}]\nจบ');
@@ -72,4 +72,28 @@ test('picture prompt: the colours are said once and exactly, and a rewrite canno
   assert.match(priceLine({ promo: '3 ตัว 549' }, '· ราคาบนภาพ: 1 ตัว 314'), /"3 ตัว 549"/);
   assert.match(priceLine({ promo: '' }, 'ทำใหม่แทนภาพ ชุด#112 · ราคา: ยังไม่มีโปรในเว็บ'), /ห้ามใส่ราคาหรือโปรบนภาพ ห้ามแต่งตัวเลขเอง/);
   assert.match(priceLine({ promo: '' }), /ห้ามใส่ราคาหรือโปรบนภาพ/);
+});
+
+test('AI model per job: pair judge and screening on the cheap model, the rest on the strong one; both can be changed', () => {
+  assert.equal(studioModel({}, 'judge'), 'claude-haiku-5-5');
+  assert.equal(studioModel({}, 'screen'), 'claude-haiku-5-5');
+  for (const job of ['check', 'pair', 'caption', 'prompt', 'tag', 'playbook', 'refine', 'inbox', 'other'] as const) assert.equal(studioModel({}, job), 'claude-opus-5-5', job);
+  assert.equal(studioModel({ STUDIO_CHEAP_MODEL: 'claude-sonnet-5-5' }, 'judge'), 'claude-sonnet-5-5');
+  assert.equal(studioModel({ STUDIO_AI_MODEL: 'claude-sonnet-5-5' }, 'check'), 'claude-sonnet-5-5');
+});
+
+test('every AI call leaves its model, tokens, pictures and USD in the audit log, under its job', async () => {
+  const rows: unknown[][] = [];
+  const DB = { prepare: () => ({ bind: (...a: unknown[]) => ({ run: async () => { rows.push(a); } }) }) } as any;
+  const orig = globalThis.fetch;
+  let sent: any;
+  globalThis.fetch = (async (_u: any, init: any) => { sent = JSON.parse(init.body); return new Response(JSON.stringify({ content: [{ type: 'text', text: 'A' }], usage: { input_tokens: 9000, cache_read_input_tokens: 1000, output_tokens: 200 } })); }) as typeof fetch;
+  try {
+    const img = { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'x' } };
+    const out = await askClaude({ DB, ANTHROPIC_API_KEY: 'k' }, 'sys', [img, img, { type: 'text', text: 'A หรือ B' }], 2000, 'low', 'judge');
+    assert.equal(sent.model, 'claude-haiku-5-5');
+    assert.deepEqual(out, { text: 'A', input: 10000, output: 200 });
+    assert.deepEqual(rows[0].slice(1, 4), ['ai', 'studio.ai', 'judge']);
+    assert.deepEqual(JSON.parse(String(rows[0][4])), { model: 'claude-haiku-5-5', input_tokens: 10000, output_tokens: 200, images: 2, usd: 0.0011 });
+  } finally { globalThis.fetch = orig; }
 });
