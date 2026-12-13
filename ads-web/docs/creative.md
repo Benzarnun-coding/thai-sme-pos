@@ -376,3 +376,19 @@ bill for drawing them (~$28) is separate.
 - `judge` and `screen` run on `claude-haiku-5-5` (var `STUDIO_CHEAP_MODEL` to change); everything else stays on
   `STUDIO_AI_MODEL` (default `claude-opus-5-5`). Not yet compared: whether Haiku's verdicts agree with Opus's and
   the human judges' — check `creative_judgements` (judge `ai-judge`) against people's picks after a week.
+
+### Haiku vs Opus on judge + screen: baseline to compare with (Benz 2026-12-13 "เทียบเอาไว้ด้วย")
+
+Haiku went live 2026-12-13 17:05 UTC. People have judged only 2 picture pairs ever, so there is no human answer key
+for the pair judge; compare the same numbers before and after instead. Opus period, 1 Dec → the deploy:
+
+| What | Opus (1–13 Dec) | Worse if |
+|---|---|---|
+| Screening (`ai_check.ad_gate`, v3): passed / screened | 127 / 147 = 86.4% | far higher (lets bad pictures through) or far lower |
+| Sets people rejected in Discord (`team_notes.verdict = 'reject'`, distinct `set_id`) / sets approved by the room | 7 / 127 = 5.5% | higher — the real test of the screening |
+| Pair judge: A wins (order is random, so ~50%) | 51.1% of 714 | drifts from 50% (picks by position) |
+| Pair judge reasons: better / product_wrong / fake / unreadable / style_off | 256 / 392 / 42 / 21 / 3 | product_wrong share (55%) collapses — it stopped looking at the product |
+| Pair judge answers that could be read: verdicts stored / `studio.ai` rows with target `judge` | not logged before | clearly under 100% |
+
+After a week of Haiku, run the same counts for `created_at >= '2026-12-13T17:05:00Z'`. If the reject rate or the
+A-share moved clearly, set `STUDIO_CHEAP_MODEL` to `claude-sonnet-5-5` (wrangler var, no code change).
