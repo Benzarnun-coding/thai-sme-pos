@@ -81,6 +81,7 @@ import { digestText, gatherDigest } from './adsDigest.ts';
 import { inboxStep, redoTasks, refineReject, rejectModal, saveReject, saveStopNote, teamStopFor } from './teamInbox.ts';
 import * as brain from './brain.ts';
 import { shadowStats, shadowStep } from './noteShadow.ts';
+import { aiCostFacts, aiCostText } from './aiCost.ts';
 import { closeCase as closeBillCase, keyMatches, readClose, recentClosed } from './caseDone.ts';
 import { autoReadyMode, autoSendMode, readySweep, dryList as autoSendDry, WAIT_MIN as AUTO_SEND_WAIT } from './autoSend.ts';
 import { nameHashes, pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
@@ -1334,6 +1335,8 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   }
 
   // ---- Discord bot: a test question with buttons ----
+  // Preview of the daily AI cost message for #report (nothing is sent).
+  if (path === '/api/ai-cost' && method === 'GET') { const f = await aiCostFacts(env.DB, url.searchParams.get('date') || bkkDate(1)); return json({ ...f, text: aiCostText(f) }); }
   if (path === '/api/goal' && method === 'GET') return json(await loadGoal(env, url.searchParams.get('month')));
   // A note from the owners to the deciders, posted by the bot (e.g. the plan summary for Max).
   if (path === '/api/discord/announce' && method === 'POST') {
@@ -2923,6 +2926,14 @@ async function dailyDigest(env: Env): Promise<void> {
     if (g) await pushDiscord(goalText(g), env.DISCORD_WEBHOOK_URL);
   }
   await opsReport(env, bkkDate(1)).catch((err) => console.error('ops report', err));
+  await aiCostReport(env, bkkDate(1)).catch((err) => console.error('ai cost report', err));
+}
+
+/** Yesterday's AI bill by job (worker/aiCost.ts) → #report, right after the back-office report. */
+async function aiCostReport(env: Env, date: string): Promise<boolean> {
+  const hook = env.DISCORD_REPORT_WEBHOOK_URL || env.DISCORD_WEBHOOK_URL;
+  if (!hook) return false;
+  return !!(await pushDiscord(aiCostText(await aiCostFacts(env.DB, date)), hook));
 }
 
 /** Back office (order sheets, units sold, marketplace money, owed to suppliers, unknown SKUs) → #report. */
