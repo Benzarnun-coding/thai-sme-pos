@@ -39,8 +39,11 @@
     "DISCORD_UPLOADER_IDS": "1460928261017309299",
     // Discord user IDs tagged on bills the auto-fill leaves for a person (เนย, Benz 15 Oct); empty = the deciders.
     "DISCORD_ORDER_OWNER_IDS": "1044965812810809405",
-    // Anthropic workspace that pays for (and caps, $20/month) the nightly chat read; the key is a secret.
+    // Anthropic workspace that pays for (and caps, $150/month from 2026-12-14) the nightly chat read; the key is a secret.
     "ANTHROPIC_WORKSPACE_ID": "wrkspc_015DExBRoBN7XAb6TgX2Cudh",
+    // ห้องฝึก pair judge + ad screening (docs/creative.md "AI cost of the room"). Haiku named "product wrong" in 10% of its
+    // first 60 verdicts against Opus's 55%, so Sonnet from 2026-12-14 (Benz); remove the line to go back to Haiku.
+    "STUDIO_CHEAP_MODEL": "claude-sonnet-5-5",
     // Messenger echo app ids. 237031236431724 = Page365 (admins). 263902037430900 = Meta's own app, used by BOTH the
     // Business Suite inbox and Business AI, so its lines stay "เพจ" and the AI tells them apart by wording.
     "CHAT_HUMAN_APP_IDS": "237031236431724",

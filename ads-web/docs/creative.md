@@ -392,3 +392,7 @@ for the pair judge; compare the same numbers before and after instead. Opus peri
 
 After a week of Haiku, run the same counts for `created_at >= '2026-12-13T17:05:00Z'`. If the reject rate or the
 A-share moved clearly, set `STUDIO_CHEAP_MODEL` to `claude-sonnet-5-5` (wrangler var, no code change).
+
+**14 Dec:** Haiku's first 60 pair verdicts (13 Dec 17:16 → 14 Dec 02:45 UTC, $0.0008 each): product_wrong 6/60 = 10% (Opus 55%), A wins
+60%. Benz switched judge + screen to `claude-sonnet-5-5` (`STUDIO_CHEAP_MODEL` in wrangler.jsonc) the same day; the
+workspace cap is $150 from 14 Dec. Compare Sonnet's numbers from its deploy time on; the audit rows carry the model.
