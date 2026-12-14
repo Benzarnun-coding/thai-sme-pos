@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import type { DetailOrder, ListOrder } from './p365Fetch.ts';
 import { sqliteD1 } from './sqliteD1.ts';
 import { releaseBillHolds } from './stock.ts';
-import { decide, loadLog, loadPlaces, pickBills, pkItems, pushStep, savePushState, type Places, type Row } from './stockPush.ts';
+import { decide, loadLog, loadPlaces, needOlderPage, pickBills, pkItems, pushStep, savePushState, type Places, type Row } from './stockPush.ts';
 
 const mig = (f: string) => readFileSync(new URL(`../migrations/${f}`, import.meta.url).pathname, 'utf8');
 const schema = `CREATE TABLE meta_capi (key TEXT PRIMARY KEY, value TEXT);
@@ -69,7 +69,11 @@ test('pushStep: dry logs only; live holds PK, edits, gives back; the Facebook ro
   const bal = (sku: string) => Number((raw.prepare("SELECT COALESCE(SUM(qty), 0) AS q FROM stock_moves WHERE loc = 'pk' AND sku = ?").get(sku) as { q: number }).q);
   let bills: DetailOrder[] = [];
   const get = async <T,>(path: string): Promise<T> => {
-    if (path.startsWith('orders.json')) return { orders: bills.map(({ id, no, stage, created_at }) => ({ id, no, stage, created_at })) } as T;
+    if (path.startsWith('orders.json')) {
+      const page = Number(path.match(/page=(\d+)/)![1]);
+      const newest = [...bills].sort((a, b) => b.no - a.no).slice((page - 1) * 50, page * 50);
+      return { orders: newest.map(({ id, no, stage, created_at }) => ({ id, no, stage, created_at })) } as T;
+    }
     const id = Number(path.match(/orders\/(\d+)/)![1]);
     return (bills.find((b) => b.id === id) ?? null) as T;
   };
@@ -105,4 +109,34 @@ test('pushStep: dry logs only; live holds PK, edits, gives back; the Facebook ro
   bills[0] = { ...bills[0], items: [item('7013-PK-NV-30', 3)], stage: 'paid' };
   await pushStep(d1, deps, { now: at(50) });
   assert.equal(bal('7013-PK-NV-30'), 5, 'a bill taken by its round is not held again');
+});
+
+test('a burst of bills: every bill seen in the list is noted and read later, pages back to the newest known bill', async () => {
+  const { d1, raw } = sqliteD1(schema);
+  raw.exec(`INSERT INTO stock_locs VALUES ('7013-PK-NV-30', 'pk');
+    INSERT INTO stock_moves (loc, sku, qty, kind, date, created_by, created_at) VALUES ('pk', '7013-PK-NV-30', 500, 'open', '2026-10-24', 'x', 'x');`);
+  const t0 = Date.parse('2026-12-13T06:47:00+07:00');
+  const bills: DetailOrder[] = Array.from({ length: 120 }, (_, i) => bill(1000 + i, 'paid', [item('7013-PK-NV-30')], new Date(t0 + i * 20_000).toISOString().replace('Z', '+00:00')));
+  let shown = 0; // bills that exist so far
+  const get = async <T,>(path: string): Promise<T> => {
+    const now = bills.slice(0, shown);
+    if (path.startsWith('orders.json')) {
+      const page = Number(path.match(/page=(\d+)/)![1]);
+      return { orders: [...now].sort((a, b) => b.no - a.no).slice((page - 1) * 50, page * 50).map(({ id, no, stage, created_at }) => ({ id, no, stage, created_at })) } as T;
+    }
+    return (now.find((b) => b.id === Number(path.match(/orders\/(\d+)/)![1])) ?? null) as T;
+  };
+  const deps = { get, places: () => loadPlaces(d1, () => false) };
+  await savePushState(d1, 'live', 'benz', new Date(t0 - 60_000));
+  // 70 bills appear before the first step, 50 more before the second: far more than 8 reads a step.
+  shown = 70;
+  await pushStep(d1, deps, { now: new Date(t0 + 30 * 60_000) });
+  assert.equal((raw.prepare("SELECT COUNT(*) AS n FROM stock_push").get() as { n: number }).n, 70, 'pages 1–2 noted all 70');
+  shown = 120;
+  await pushStep(d1, deps, { now: new Date(t0 + 40 * 60_000) });
+  assert.equal((raw.prepare("SELECT COUNT(*) AS n FROM stock_push").get() as { n: number }).n, 120, 'paged back to the newest known bill');
+  for (let i = 0; i < 20; i++) await pushStep(d1, deps, { now: new Date(t0 + (50 + i * 5) * 60_000) });
+  const held = raw.prepare("SELECT COALESCE(SUM(qty), 0) AS q FROM stock_moves WHERE ref LIKE 'p365:%'").get() as { q: number };
+  assert.equal(-held.q, 120, 'every bill held, none lost');
+  assert.equal(needOlderPage([], 0, '2026-12-13T00:00:00Z'), false);
 });

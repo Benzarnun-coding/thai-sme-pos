@@ -28,8 +28,13 @@ const STATE_KEY = 'stock_push';
 const LOCK_KEY = 'stock_push_at';
 /** Webhook deliveries come every few seconds in the day; one step every 3 minutes is plenty. */
 export const MIN_GAP_MS = 3 * 60_000;
-/** Bill reads per step (+1 list page) — kept small: the webhook's other jobs share the free plan's 50 requests. */
+/** Bill reads per step on a webhook delivery — kept small: the webhook's other jobs share the free plan's 50 requests. */
 export const MAX_DETAILS = 8;
+/** Bill reads per step from the hourly cron or the button (a request of its own). */
+export const MAX_DETAILS_FORCED = 30;
+/** List pages read back per step to reach the newest bill already known (50 bills a page). */
+export const MAX_PAGES = 3;
+const PAGE_SIZE = 50;
 /** Drafts are re-read while they may still be filled (the auto-fill opens them empty first). */
 const DRAFT_WATCH_MS = 24 * 3_600_000;
 /** Held bills off page 1 are re-read now and then for a late cancel or edit. */
@@ -83,7 +88,18 @@ export function decide(prev: PushItem[] | null, alive: boolean, now: PushItem[])
 
 export interface Row { bill_no: number; bill_id: number; created_at: string; stage: string; sent_items: string | null; checked_at: string | null; retry: number; done: number }
 
-/** Which bills to read this step, most urgent first: new on page 1, stage changed, retries, drafts, old held ones. */
+/**
+ * Read one more list page? Yes while the page is full, its oldest bill is after the switch, and it has not yet reached
+ * the newest bill already noted — otherwise bills that came in faster than they were read slip off page 1 for good
+ * (13 Dec morning: 50 of 324 bills never seen, bills every 20–30 s from 06:47).
+ */
+export function needOlderPage(page: ListOrder[], newestKnown: number, from: string): boolean {
+  if (page.length < PAGE_SIZE) return false;
+  const oldest = page.reduce((a, b) => (b.no < a.no ? b : a));
+  return after(oldest.created_at, from) && oldest.no > newestKnown + 1;
+}
+
+/** Which bills to read this step, most urgent first: noted but never read (oldest first), stage changed, retries, drafts, old held ones. */
 export function pickBills(list: ListOrder[], rows: Map<number, Row>, from: string, now: Date, max = MAX_DETAILS): { id: number; no: number }[] {
   const out: { id: number; no: number }[] = [];
   const seen = new Set<number>();
@@ -92,6 +108,7 @@ export function pickBills(list: ListOrder[], rows: Map<number, Row>, from: strin
   // Page365 writes times with +07:00 and `from` is UTC: compare instants, not strings (10 Dec: 14:30 bills passed a 16:52 switch).
   const fresh = list.filter((o) => after(o.created_at, from));
   for (const o of fresh) if (!rows.has(o.no)) add(o.id, o.no);
+  for (const r of [...rows.values()].filter((r) => !r.checked_at && !r.done).sort((a, b) => a.bill_no - b.bill_no)) add(r.bill_id, r.bill_no);
   for (const o of fresh) { const r = rows.get(o.no); if (r && live(r) && r.stage !== o.stage) add(o.id, o.no); }
   const all = [...rows.values()].filter((r) => live(r));
   const byCheck = (a: Row, b: Row) => (a.checked_at ?? '').localeCompare(b.checked_at ?? '');
@@ -179,7 +196,7 @@ export interface PushDeps {
 
 export interface StepResult { mode: PushMode; read: number; sent: number; failed: number; skipped?: string }
 
-export async function pushStep(db: D1Database, deps: PushDeps, opts: { force?: boolean; now?: Date } = {}): Promise<StepResult> {
+export async function pushStep(db: D1Database, deps: PushDeps, opts: { force?: boolean; now?: Date; maxDetails?: number } = {}): Promise<StepResult> {
   const now = opts.now ?? new Date();
   const state = await loadPushState(db);
   const res: StepResult = { mode: state.mode, read: 0, sent: 0, failed: 0 };
@@ -191,10 +208,26 @@ export async function pushStep(db: D1Database, deps: PushDeps, opts: { force?: b
   await db.prepare('INSERT OR REPLACE INTO meta_capi (key, value) VALUES (?, ?)').bind(LOCK_KEY, now.toISOString()).run();
 
   const mode = state.mode;
-  const list = (await deps.get<{ orders: ListOrder[] }>('orders.json?page=1'))?.orders ?? [];
   const { results } = await db.prepare('SELECT bill_no, bill_id, created_at, stage, sent_items, checked_at, retry, done FROM stock_push WHERE mode = ?').bind(mode).all<Row>();
   const rows = new Map(results.map((r) => [r.bill_no, r]));
-  const picked = pickBills(list, rows, state.from, now);
+  const newestKnown = results.reduce((m, r) => Math.max(m, r.bill_no), 0);
+  const list: ListOrder[] = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const got = (await deps.get<{ orders: ListOrder[] }>(`orders.json?page=${page}`))?.orders ?? [];
+    list.push(...got);
+    if (!needOlderPage(got, newestKnown, state.from!)) break;
+  }
+  // Every bill seen in the list is noted at once (not read yet: checked_at NULL), so it is read in a later step even
+  // after it has slipped off the first pages.
+  const noted = list.filter((o) => after(o.created_at, state.from!) && !rows.has(o.no));
+  if (noted.length) {
+    await db.prepare(
+      `INSERT OR IGNORE INTO stock_push (mode, bill_no, bill_id, created_at, stage, sent_items, checked_at, retry)
+       SELECT ?1, value ->> '$.no', value ->> '$.id', value ->> '$.created_at', value ->> '$.stage', NULL, NULL, 0 FROM json_each(?2)`,
+    ).bind(mode, JSON.stringify(noted.map(({ id, no, created_at, stage }) => ({ id, no, created_at, stage })))).run();
+    for (const o of noted) rows.set(o.no, { bill_no: o.no, bill_id: o.id, created_at: o.created_at, stage: o.stage, sent_items: null, checked_at: null, retry: 0, done: 0 });
+  }
+  const picked = pickBills(list, rows, state.from, now, opts.maxDetails ?? (opts.force ? MAX_DETAILS_FORCED : MAX_DETAILS));
   if (!picked.length) return res;
   const places = await deps.places();
   const at = now.toISOString();
@@ -202,7 +235,10 @@ export async function pushStep(db: D1Database, deps: PushDeps, opts: { force?: b
     const d = await deps.get<DetailOrder | null>(`orders/${b.id}.json`).catch((err) => (/404/.test(String(err?.message)) ? null : Promise.reject(err)));
     res.read++;
     const row = rows.get(b.no);
-    if (d && !after(d.created_at, state.from)) continue; // older than the switch: left to the rounds
+    if (d && !after(d.created_at, state.from)) { // older than the switch: left to the rounds, never read again
+      await db.prepare('UPDATE stock_push SET checked_at = ?, done = 1 WHERE mode = ? AND bill_no = ?').bind(at, mode, b.no).run();
+      continue;
+    }
     const prev: PushItem[] | null = row?.sent_items ? JSON.parse(row.sent_items) : null;
     const act = decide(prev, !!d && countsAsSale(d), pkItems(d, places));
     const stage = d?.stage ?? 'deleted';
