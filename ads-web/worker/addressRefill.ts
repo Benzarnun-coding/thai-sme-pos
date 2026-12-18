@@ -3,10 +3,14 @@
 // once the cap was raised. Queued in meta_capi `address_refill` = {"nos":[bill nos]}; one bill per webhook delivery,
 // once a minute. Only a bill that is still a draft and still has no complete address is touched — never one an
 // admin already sent or addressed — and only its address: the items go back unchanged and are checked on read-back.
+// `send` (Benz 2026-12-18, credits ran out 02:46): bills whose only warning was the failed read. Once their address
+// reads with no problem and the items come back unchanged, they join the auto-send queue like a clean fill
+// (autoSend.ts checks draft / items / total / phone / postcode again before sending).
 
 import { addressLine, readAddressTiered, type ChatMessage } from './addressReader.ts';
 import { orderLink, postOrderChannel, type AutoEnv } from './autoFill.ts';
 import { audit } from './db.ts';
+import { queueSend } from './autoSend.ts';
 import { call, cleanStreet, draftAddress, validAddress, type P365Order } from './p365fill.ts';
 
 const KEY = 'address_refill';
@@ -15,7 +19,12 @@ export async function refillStep(env: AutoEnv): Promise<number | null> {
   if (!env.ANTHROPIC_API_KEY) return null;
   const r = await env.DB.prepare('SELECT value FROM meta_capi WHERE key = ?').bind(KEY).first<{ value: string }>().catch(() => null);
   let nos: number[] = [];
-  try { nos = r ? (JSON.parse(r.value) as { nos: number[] }).nos ?? [] : []; } catch { /* no job */ }
+  let send: number[] = [];
+  try {
+    const job = r ? (JSON.parse(r.value) as { nos?: number[]; send?: number[] }) : {};
+    nos = job.nos ?? [];
+    send = job.send ?? [];
+  } catch { /* no job */ }
   if (!nos.length) return null;
   const last = await env.DB.prepare("SELECT value FROM meta_capi WHERE key = 'address_refill_at'").first<{ value: string }>().catch(() => null);
   if (last && Date.now() - Date.parse(last.value) < 60_000) return null;
@@ -24,14 +33,14 @@ export async function refillStep(env: AutoEnv): Promise<number | null> {
   // step, and the first one that needs its address read ends the step (that read + write is ~9 requests).
   for (let checked = 0; nos.length && checked < 8; checked++) {
     const no = nos.shift()!;
-    await env.DB.prepare('INSERT OR REPLACE INTO meta_capi (key, value) VALUES (?, ?)').bind(KEY, JSON.stringify({ nos })).run();
-    const r = await refillOne(env, no);
+    await env.DB.prepare('INSERT OR REPLACE INTO meta_capi (key, value) VALUES (?, ?)').bind(KEY, JSON.stringify(send.length ? { nos, send } : { nos })).run();
+    const r = await refillOne(env, no, send.includes(no));
     if (r === 'worked') return no;
   }
   return null;
 }
 
-async function refillOne(env: AutoEnv & { ANTHROPIC_API_KEY?: string }, no: number): Promise<'skipped' | 'worked'> {
+async function refillOne(env: AutoEnv & { ANTHROPIC_API_KEY?: string }, no: number, maySend = false): Promise<'skipped' | 'worked'> {
   const done = (outcome: string, extra: object = {}) => audit(env.DB, 'ai', 'address.refill', String(no), { outcome, ...extra }).then(() => 'skipped' as const);
   const list = await call<{ orders: { id: number; no: number }[] }>(env, `orders.json?page=1&search=${no}`).catch(() => null);
   const hit = list?.orders.find((o) => o.no === no);
@@ -62,6 +71,12 @@ async function refillOne(env: AutoEnv & { ANTHROPIC_API_KEY?: string }, no: numb
   const back = await call<P365Order>(env, `orders/${order.id}.json`);
   const key = (o: P365Order) => o.items.map((i) => `${i.variant?.code}×${i.quantity}@${i.price}`).sort().join(',');
   const same = key(back) === key(order) && Number(back.total) === Number(order.total);
+  const queued = mayQueue(maySend, same, read.problems);
+  if (queued) await queueSend(env.DB, back);
+  if (queued) {
+    await done('filled, queued to send');
+    return 'worked';
+  }
   await postOrderChannel(env, (m) => [
     (same ? `📍 เติมที่อยู่ให้แล้ว (บิลรอบที่ AI หมดโควต้า) ช่วยเช็กก่อนส่งบิล ${m}` : `⚠️ เติมที่อยู่แล้ว แต่สินค้า/ยอดในร่างเปลี่ยน — เปิดดูด่วน ${m}`).trim(),
     `ลูกค้า: **${name || 'ไม่ทราบชื่อ'}** · บิล ${bill}`,
@@ -70,3 +85,6 @@ async function refillOne(env: AutoEnv & { ANTHROPIC_API_KEY?: string }, no: numb
   await done(same ? 'filled' : 'filled, items changed');
   return 'worked';
 }
+
+/** A refilled bill may go out by itself only if it was marked for it, came back unchanged and the read had no doubt. */
+export const mayQueue = (maySend: boolean, same: boolean, problems: string[]): boolean => maySend && same && problems.length === 0;
