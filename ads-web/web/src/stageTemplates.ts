@@ -3,6 +3,8 @@
 // 14 Oct 2026: win-boost / test-boost added (Benz: aggressive mode for clear winners, every run).
 // 23 Oct 2026: win-small (after the cuts, so a bad 3 days still wins): budgets ≤ 200 can't reach win-boost's 600 spend.
 // 27 Oct 2026: *-stop-no-sale-7d (Benz): a 50/day campaign spends ~150 in 3 days, never the 300 the 3-day stop needs.
+// 18 Dec 2026 (Benz: squeeze profit, total cap 35k): grow later (boost 1.8×, up 1.6×, small 1.8×), cut sooner
+// (win-cut < 1.3×, test-cut < 1.1×), experiments stop below break-even, retest returns at 1.4×.
 // Not active by default: the "ใส่กฎแนะนำ" button copies them into a stage.
 
 import type { Rule } from './api.ts';
@@ -39,12 +41,12 @@ export const STAGE_TEMPLATES: Record<string, Rule[]> = {
     },
     {
       "id": "exp-timeout",
-      "description": "7 วันยังต่ำกว่าคุ้มทุน 20% → หยุด",
+      "description": "7 วันยังไม่ถึงคุ้มทุน → หยุด",
       "level": "campaign",
       "window": "last_7d",
       "metric": "roas",
       "op": "<",
-      "value": 0.8,
+      "value": 1.0,
       "value_mode": "x_breakeven",
       "min_spend": 700,
       "action": {
@@ -73,12 +75,12 @@ export const STAGE_TEMPLATES: Record<string, Rule[]> = {
     { "id": "test-small", "description": "ตัวชนะงบเล็ก: งบ ≤ 200 · 7 วัน ROAS ≥ 1.5× คุ้มทุน · ≥ 6 ออเดอร์ · ใช้ ≥ 250 → งบ ×2 ไม่เกิน 300 (เว้น 24 ชม.)", "level": "campaign", "window": "last_7d", "metric": "roas", "op": ">=", "value": 1.5, "value_mode": "x_breakeven", "min_spend": 250, "min_purchases": 6, "max_budget": 200, "action": { "type": "budget_pct", "pct": 100, "up_to": 300 }, "cooldown_hours": 24 },
       {
       "id": "test-boost",
-      "description": "โหมดเร่ง: 3 วัน ROAS ≥ 1.6× คุ้มทุน และ ≥ 5 ออเดอร์ → +20% ทุกรอบ (เว้น 11 ชม.)",
+      "description": "โหมดเร่ง: 3 วัน ROAS ≥ 1.8× คุ้มทุน และ ≥ 5 ออเดอร์ → +20% ทุกรอบ (เว้น 11 ชม.)",
       "level": "campaign",
       "window": "last_3d",
       "metric": "roas",
       "op": ">=",
-      "value": 1.6,
+      "value": 1.8,
       "value_mode": "x_breakeven",
       "min_spend": 450,
       "min_purchases": 5,
@@ -90,12 +92,12 @@ export const STAGE_TEMPLATES: Record<string, Rule[]> = {
     },
     {
       "id": "test-up",
-      "description": "3 วัน ROAS ≥ 1.4× คุ้มทุน และ ≥ 5 ออเดอร์ → +20% (เว้น 72 ชม.)",
+      "description": "3 วัน ROAS ≥ 1.6× คุ้มทุน และ ≥ 5 ออเดอร์ → +20% (เว้น 72 ชม.)",
       "level": "campaign",
       "window": "last_3d",
       "metric": "roas",
       "op": ">=",
-      "value": 1.4,
+      "value": 1.6,
       "value_mode": "x_breakeven",
       "min_spend": 600,
       "min_purchases": 5,
@@ -107,12 +109,12 @@ export const STAGE_TEMPLATES: Record<string, Rule[]> = {
     },
     {
       "id": "test-cut",
-      "description": "ลดเบา: 3 วันต่ำกว่าคุ้มทุน ใช้ ≥ 3× CPA → −20% (เว้น 48 ชม.)",
+      "description": "ลดเบา: 3 วันต่ำกว่า 1.1× คุ้มทุน ใช้ ≥ 3× CPA → −20% (เว้น 48 ชม.)",
       "level": "campaign",
       "window": "last_3d",
       "metric": "roas",
       "op": "<",
-      "value": 1.0,
+      "value": 1.1,
       "value_mode": "x_breakeven",
       "min_spend": 450,
       "action": {
@@ -218,12 +220,12 @@ export const STAGE_TEMPLATES: Record<string, Rule[]> = {
   "winning": [
     {
       "id": "win-boost",
-      "description": "โหมดเร่ง: 3 วัน ROAS ≥ 1.5× คุ้มทุน และ ≥ 6 ออเดอร์ → +20% ทุกรอบ (เว้น 11 ชม.)",
+      "description": "โหมดเร่ง: 3 วัน ROAS ≥ 1.8× คุ้มทุน และ ≥ 6 ออเดอร์ → +20% ทุกรอบ (เว้น 11 ชม.)",
       "level": "campaign",
       "window": "last_3d",
       "metric": "roas",
       "op": ">=",
-      "value": 1.5,
+      "value": 1.8,
       "value_mode": "x_breakeven",
       "min_spend": 600,
       "min_purchases": 6,
@@ -235,12 +237,12 @@ export const STAGE_TEMPLATES: Record<string, Rule[]> = {
     },
     {
       "id": "win-up",
-      "description": "3 วัน ROAS ≥ 1.4× คุ้มทุน และ ≥ 8 ออเดอร์ → +20% (เว้น 72 ชม.)",
+      "description": "3 วัน ROAS ≥ 1.6× คุ้มทุน และ ≥ 8 ออเดอร์ → +20% (เว้น 72 ชม.)",
       "level": "campaign",
       "window": "last_3d",
       "metric": "roas",
       "op": ">=",
-      "value": 1.4,
+      "value": 1.6,
       "value_mode": "x_breakeven",
       "min_spend": 1000,
       "min_purchases": 8,
@@ -252,12 +254,12 @@ export const STAGE_TEMPLATES: Record<string, Rule[]> = {
     },
     {
       "id": "win-cut",
-      "description": "ลดเบา: 3 วันต่ำกว่า 1.1× คุ้มทุน ใช้ ≥ 3× CPA → −20% (เว้น 48 ชม.)",
+      "description": "ลดเบา: 3 วันต่ำกว่า 1.3× คุ้มทุน ใช้ ≥ 3× CPA → −20% (เว้น 48 ชม.)",
       "level": "campaign",
       "window": "last_3d",
       "metric": "roas",
       "op": "<",
-      "value": 1.1,
+      "value": 1.3,
       "value_mode": "x_breakeven",
       "min_spend": 450,
       "action": {
@@ -286,12 +288,12 @@ export const STAGE_TEMPLATES: Record<string, Rule[]> = {
       { "id": "win-timeout", "description": "งบเล็ก: 7 วันต่ำกว่าคุ้มทุน 20% → ย้ายไปดับ", "level": "campaign", "window": "last_7d", "metric": "roas", "op": "<", "value": 0.8, "value_mode": "x_breakeven", "min_spend": 700, "action": { "type": "move", "to": "retest" }, "min_days_in_stage": 3 },
     {
       "id": "win-small",
-      "description": "ตัวชนะงบเล็ก: งบ ≤ 200 · 7 วัน ROAS ≥ 1.5× คุ้มทุน · ≥ 6 ออเดอร์ · ใช้ ≥ 300 → งบ ×2 ไม่เกิน 300 (เว้น 24 ชม.) แล้วโหมดเร่งรับต่อ",
+      "description": "ตัวชนะงบเล็ก: งบ ≤ 200 · 7 วัน ROAS ≥ 1.8× คุ้มทุน · ≥ 6 ออเดอร์ · ใช้ ≥ 300 → งบ ×2 ไม่เกิน 300 (เว้น 24 ชม.) แล้วโหมดเร่งรับต่อ",
       "level": "campaign",
       "window": "last_7d",
       "metric": "roas",
       "op": ">=",
-      "value": 1.5,
+      "value": 1.8,
       "value_mode": "x_breakeven",
       "min_spend": 300,
       "min_purchases": 6,
@@ -411,12 +413,12 @@ export const STAGE_TEMPLATES: Record<string, Rule[]> = {
     },
     {
       "id": "re-back",
-      "description": "7 วัน ROAS ≥ 1.2× คุ้มทุน และ ≥ 5 ออเดอร์ → กลับไปทำเงิน",
+      "description": "7 วัน ROAS ≥ 1.4× คุ้มทุน และ ≥ 5 ออเดอร์ → กลับไปทำเงิน",
       "level": "campaign",
       "window": "last_7d",
       "metric": "roas",
       "op": ">=",
-      "value": 1.2,
+      "value": 1.4,
       "value_mode": "x_breakeven",
       "min_purchases": 5,
       "action": {
