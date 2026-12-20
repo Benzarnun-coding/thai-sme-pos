@@ -396,3 +396,21 @@ A-share moved clearly, set `STUDIO_CHEAP_MODEL` to `claude-sonnet-5-5` (wrangler
 **14 Dec:** Haiku's first 60 pair verdicts (13 Dec 17:16 → 14 Dec 02:45 UTC, $0.0008 each): product_wrong 6/60 = 10% (Opus 55%), A wins
 60%. Benz switched judge + screen to `claude-sonnet-5-5` (`STUDIO_CHEAP_MODEL` in wrangler.jsonc) the same day; the
 workspace cap is $150 from 14 Dec. Compare Sonnet's numbers from its deploy time on; the audit rows carry the model.
+
+**One week on (20 Dec, read from production):**
+
+| What | Opus (1–13 Dec) | Haiku (13 Dec 17:05 → 14 Dec 11:35 UTC) | Sonnet (14 Dec 11:35 UTC → 20 Dec) |
+|---|---|---|---|
+| Screening: passed / screened | 127 / 147 = 86.4% | 1 / 3 | 15 / 26 = 58% |
+| Sets people rejected / sets announced | 17 / 127 = 13.4% (7 at the baseline; 10 more on 18 Dec, all sets from 12–13 Dec) | 0 / 1 | 0 / 15 (no reject yet; nobody may have reviewed them) |
+| Pair judge: A wins | 51.1% of 714 | 64.0% of 111 | 50.1% of 861 |
+| Pair judge reasons: better / product_wrong / fake / unreadable / style_off | 256 / 392 / 42 / 21 / 3 (product_wrong 55%) | 36 / 11 / 9 / 24 / 31 (10%) | 573 / 175 / 16 / 19 / 78 (20%) |
+| Verdicts stored / `studio.ai` judge rows | not logged | 111 / 111 | 861 / 861 |
+| Cost per pair verdict | not logged | $0.0008 | $0.011 (about $1.45 a day at 144 pairs) |
+
+Reading: Haiku picked by position (A 64%) and rarely named a wrong product, so it stays off. Sonnet shows no position
+bias and every answer could be read. Its product_wrong share is lower than Opus's, but the pictures changed too (from
+8 a day, each already checked by Opus before it is paired), so that alone does not show Sonnet misses wrong products;
+only re-judging the same pairs with both models would. Sonnet's screening is stricter than Opus's (58% vs 86% passed),
+and the 10 late rejects were all sets Opus's screening had let through. Room spend after the change: about $2.7–3.1 a
+day (judge ≈ $1.45, prompt ≈ $0.62, check ≈ $0.50).
