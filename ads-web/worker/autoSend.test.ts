@@ -5,7 +5,7 @@ setReadbackMs(0);
 import { sqliteD1 } from './sqliteD1.ts';
 
 const schema = `CREATE TABLE meta_capi (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE audit (id INTEGER PRIMARY KEY, at TEXT, actor TEXT, action TEXT, target TEXT, detail TEXT);`;
-const bill = (over: any = {}) => ({ id: 11, no: 30001, stage: 'draft', total: 549, items: [{ quantity: 3 }], customer_phone: '081-234-5678', structural_address: { postal_code: '10110' }, ...over });
+const bill = (over: any = {}) => ({ id: 11, no: 30001, stage: 'draft', total: 549, items: [{ quantity: 3 }], customer_phone: '081-234-5678', structural_address: { subdistrict: 'ลุมพินี', district: 'ปทุมวัน', postal_code: '10110' }, ...over });
 const q: Queued = { id: 11, no: 30001, total: 549, items: 3, at: '2026-12-01T03:00:00.000Z' };
 
 test('hold: only an untouched draft with phone and postcode is sent', () => {
@@ -15,6 +15,7 @@ test('hold: only an untouched draft with phone and postcode is sent', () => {
   assert.match(holdReason(q, bill({ total: 499 }) as any)!, /ยอด/);
   assert.match(holdReason(q, bill({ customer_phone: '12345' }) as any)!, /เบอร์/);
   assert.match(holdReason(q, bill({ structural_address: { postal_code: '' } }) as any)!, /ไปรษณีย์/);
+  assert.equal(holdReason(q, bill({ structural_address: { subdistrict: '', district: 'ปทุมวัน', postal_code: '10110' } }) as any), 'ขาดตำบล', 'no ตำบล → never sent by itself');
 });
 
 test('send step: waits 30 min; dry run records and never calls advance; on sends and reads back', async () => {

@@ -250,7 +250,7 @@ test('ตัวแทน: note says 801/1, bill gets 501/1 at 801/1\'s price, na
   assert.equal(plan.lines[0].sold_as, '801-1');
   assert.equal(plan.lines[0].price, 259, 'price of the model the customer bought');
   assert.equal(plan.discount, 259 + 50 - 299);
-  assert.match(plan.bill_name ?? '', /^PK-9400 /, 'bill name: warehouse prefix, never GS-');
+  assert.match(plan.bill_name ?? '', /^(⛔\S+ )?PK-9400 /, 'bill name: warehouse prefix, never GS- (this fake draft has no address: ⛔ in front)');
   assert.ok(plan.notes?.some((n) => n.includes('ตัวแทน 501/1')));
   assert.ok(calls.some((c) => c.includes('products.json')));
 
@@ -277,19 +277,29 @@ test('PP- bill name: only D01, D02, 009/1, 009/2, 501/1-3 SKUs (idea #38, #40)',
   for (const s of ['5011-PK-BK-30', 'D01-PK-BK-32', '0093-PK-NV-30']) assert.equal(isPiaBillSku(s), false, s);
 });
 
-test('missing ตำบล: picked from a village name the customer typed, kept as a warning; no pick → the old warning stays', async () => {
+test('missing ตำบล: filled only when district + postcode leave one name; a village name in the chat is not a pick (Benz 21 Dec)', async () => {
   const { fillTambon } = await import('./p365fill.ts');
   const base = { name: 'x', phone: '0812345678', street: '9 ม.3', subdistrict: '', district: 'เมืองกระบี่', province: 'กระบี่', postal_code: '81000', from_image: false, source: 'chat' as const };
   const w1 = ['ที่อยู่: ไม่มีตำบล/แขวง'];
   const a = fillTambon(base, w1, ['อยู่แถวอ่าวนางค่ะ']);
-  assert.equal(a.subdistrict, 'อ่าวนาง');
-  assert.equal(a.guess?.how, 'clue');
-  assert.match(w1[0], /ระบบใส่ตำบล อ่าวนาง ให้เอง/);
-  const w2 = ['ที่อยู่: ไม่มีตำบล/แขวง'];
-  const b = fillTambon(base, w2, ['ขอบคุณค่ะ']);
-  assert.equal(b.subdistrict, '');
-  assert.deepEqual(w2, ['ที่อยู่: ไม่มีตำบล/แขวง']);
+  assert.equal(a.subdistrict, '', 'a clue is a guess: left blank, the bill gets ⛔ขาดตำบล');
+  assert.deepEqual(w1, ['ที่อยู่: ไม่มีตำบล/แขวง']);
   assert.equal(fillTambon({ ...base, subdistrict: 'ไสไทย' }, [], ['อ่าวนาง']).subdistrict, 'ไสไทย', 'a ตำบล already there is never changed');
+});
+
+test('⛔ขาดตำบล / ⛔ขาดอำเภอ in front of the bill name (Benz 21 Dec)', async () => {
+  const { addressFlag, flagName, bareName } = await import('./addressFlag.ts');
+  assert.equal(addressFlag({ subdistrict: '', district: 'เมือง' }), '⛔ขาดตำบล');
+  assert.equal(addressFlag({ subdistrict: 'ในเมือง', district: '' }), '⛔ขาดอำเภอ');
+  assert.equal(addressFlag(null), '⛔ขาดอำเภอ');
+  assert.equal(addressFlag({ subdistrict: 'ในเมือง', district: 'เมือง' }), '');
+  assert.equal(billName(40674, 'NI93-PK-BR-32', 'สมชาย', false, '⛔ขาดตำบล'), '⛔ขาดตำบล PK-0674 สมชาย');
+  assert.equal(billName(40674, 'NI93-PK-BR-32', '⛔ขาดตำบล PK-0674 สมชาย', false, ''), 'PK-0674 สมชาย', 'a rewrite with a full address drops it');
+  assert.equal(billName(40674, 'NI93-PK-BR-32', '⛔ขาดอำเภอ PK-0674 สมชาย', false, '⛔ขาดตำบล'), '⛔ขาดตำบล PK-0674 สมชาย', 'never twice');
+  assert.equal(flagName('⛔ขาดตำบล PK-0674 สมชาย', { subdistrict: 'ในเมือง', district: 'เมือง' }), 'PK-0674 สมชาย');
+  assert.equal(flagName('PK-0674 สมชาย', { subdistrict: '', district: 'เมือง' }), '⛔ขาดตำบล PK-0674 สมชาย');
+  assert.equal(bareName('⛔ขาดตำบล PK-0674 สมชาย ใจดี'), 'สมชาย ใจดี');
+  assert.equal(cleanStreet('9 ม.3 สมชาย', ['⛔ขาดตำบล PK-0674 สมชาย'], ''), '9 ม.3');
 });
 
 test('a total a little above list price + shipping is filled with the extra as shipping (warned); far above still stops', async () => {

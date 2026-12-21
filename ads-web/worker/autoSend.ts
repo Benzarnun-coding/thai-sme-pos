@@ -15,6 +15,7 @@
 // PUT orders/change_stage.json {orders: [id], stage: 'paid'}, then a read-back; audit `bill.ready` / `bill.ready_failed`.
 // Switch: meta_capi `auto_ready` = 'on'; anything else is a dry run (`auto_ready_dry:<no>`). Ships as a dry run.
 
+import { addressFlag } from './addressFlag.ts';
 import { call, type P365Env, type P365Order } from './p365fill.ts';
 
 export const WAIT_MIN = 30;
@@ -52,6 +53,9 @@ export function holdReason(q: Queued, now: P365Order): string | null {
   const phone = String(now.customer_phone ?? '').replace(/\D/g, '');
   if (phone.length < 9 || phone.length > 10) return 'ไม่มีเบอร์โทรที่ใช้ได้';
   if (!/^\d{5}$/.test(String(now.structural_address?.postal_code ?? '').trim())) return 'ไม่มีรหัสไปรษณีย์';
+  // The carrier can't key an address without อำเภอ/ตำบล (Max, Benz 21 Dec): such a bill carries ⛔ and waits for a person.
+  const flag = addressFlag(now.structural_address);
+  if (flag) return flag.replace('⛔', '');
   return null;
 }
 

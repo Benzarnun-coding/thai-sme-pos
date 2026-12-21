@@ -155,3 +155,16 @@ Ready bar (Benz 1 Dec: "100 ผิดหนึ่ง"): the AI will act alone on
 the confident ones must be right ≥ 99% and be ≥ 60% of all notes; first time met → one Discord post tagging the approvers
 (`note_shadow_ready_at`). Going live is still Benz's switch. Prompts also carry what admins actually charged in the last
 7 days per model, pieces and payment (`priceHints`), since early misses were mostly COD +50 / promo totals.
+
+## ⛔ขาดตำบล / ⛔ขาดอำเภอ (Benz 21 Dec, from Max)
+
+A bill whose address has no ตำบล/แขวง or no อำเภอ/เขต is still filled (items, price, the rest of the address), with
+the ตำบล left blank and the mark in front of its name: `⛔ขาดตำบล PK-0674 สมชาย` (`worker/addressFlag.ts`). Page365
+doesn't refuse to send such a bill (17 of 20 bills without ตำบล, 10–21 Dec, reached "paid" blank), and the carrier
+can't key it, so the name is the stop. The system never sends a marked bill itself (`holdReason`). The ตำบล is no
+longer guessed from a village name in the chat; only when district + postcode leave one subdistrict is it filled.
+The sweep (every 5 min with chat traffic, 2 bills a time) takes the mark off once the address is complete — a person
+typed it in Page365, the customer answered (`tambonAsk.ts`), or the refill read it (`addressRefill.ts`) — and stops
+watching a bill after 7 days, once shipped, or if a person removed the mark. Audit action `bill.flag`. The customer
+question itself still can't be sent: Meta refuses page messages until `pages_messaging` passes App Review (103
+refusals 27 Oct–21 Dec).

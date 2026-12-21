@@ -19,6 +19,7 @@ import { postOrderChannel, orderLink, type AutoEnv } from './autoFill.ts';
 import { audit } from './db.ts';
 import { diff, expected } from './fillAudit.ts';
 import { parseOrderNote, type StoredNote } from './orderNotes.ts';
+import { addressFlag, bareName } from './addressFlag.ts';
 import { addRounds, billName, call, checkBack, P365Error, planFill, type FillEnv, type FillPlan, type P365Order } from './p365fill.ts';
 
 /**
@@ -116,7 +117,7 @@ export async function rewriteBill(env: FillEnv, note: { psid: string; at: string
     plan.lines.forEach((l, k) => { if (!keep[k]) { const j = fresh.findIndex((x) => x.variant?.product_id === l.product_id); keep[k] = fresh.splice(j >= 0 ? j : 0, 1)[0]; } });
   }
   const items = plan.lines.map((l, k) => ({ id: keep[k]!.id, name: keep[k]!.name, note: keep[k]!.note, price: l.price ?? 0, quantity: l.qty, product_id: l.variant_id }));
-  const name = billName(bill.no, plan.lines[0]?.sku ?? null, now.customer_name ?? '', plan.pia);
+  const name = billName(bill.no, plan.lines[0]?.sku ?? null, now.customer_name ?? '', plan.pia, addressFlag(now.structural_address));
   await call(env, `orders/${bill.id}.json`, { method: 'PUT', body: { order: { stage: now.stage, ...(plan.shipping_id ? { shipping_id: plan.shipping_id, shipping_option: plan.shipping_option } : {}), shipping_cost: plan.shipping, discount: plan.discount, customer_name: name }, order_items: items } });
   return { plan, order: await checkBack(env, plan, bill.id) };
 }
@@ -136,7 +137,7 @@ export async function applyCorrection(env: AutoEnv, note: StoredNote, bill: P365
   await audit(env.DB, 'อัตโนมัติ', 'p365.correct', String(bill.no), { stage: bill.stage, mid: note.mid, before, after: planItems(r.plan), total: [totalBefore, totalAfter], cod: [bill.cod, r.order.cod] }).catch(() => null);
   if (bill.stage !== 'draft') {
     const lines = [
-      `✏️ แก้บิล [#${bill.no}](<${orderLink(env, bill.id)}>) ตามสรุปใหม่แล้ว — ลูกค้า **${(bill.customer_name ?? '').replace(/^[A-Z]{1,3}-\d{4}\s+/, '') || 'ไม่ทราบชื่อ'}** · บิลส่งให้ลูกค้าแล้ว (${stageTh(bill.stage)})`,
+      `✏️ แก้บิล [#${bill.no}](<${orderLink(env, bill.id)}>) ตามสรุปใหม่แล้ว — ลูกค้า **${bareName(bill.customer_name ?? '') || 'ไม่ทราบชื่อ'}** · บิลส่งให้ลูกค้าแล้ว (${stageTh(bill.stage)})`,
       `แอดมินสรุปใหม่ตอน ${bkk(note.at)} น. (สรุปเดิม ${bkk(earlierAt)} น.) · ระบบแก้ตอน ${bkk(new Date().toISOString())} น.: \`${note.text.replace(/\s+/g, ' ')}\``,
       ...(what ? [`• ${what}`] : []),
       ...(bill.cod !== r.order.cod ? [`• ${pay(bill.cod)} → ${pay(r.order.cod)}`] : []),

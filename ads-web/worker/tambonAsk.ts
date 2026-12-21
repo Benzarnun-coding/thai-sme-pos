@@ -9,6 +9,7 @@
 // draft or unpaid bill → ตำบล written (the items go back unchanged, read back) and #ออเดอร์มีปัญหา told; a bill
 // further on, or an answer the reader can't match → a person is told once.
 
+import { flagName } from './addressFlag.ts';
 import { addressLine } from './addressReader.ts';
 import { orderLink, postOrderChannel, type AutoEnv } from './autoFill.ts';
 import { audit } from './db.ts';
@@ -127,7 +128,7 @@ export async function tambonReply(env: AskEnv, psid: string, text: string): Prom
   }
   const structural_address = { ...s, subdistrict: sub };
   const items = order.items.map((i) => ({ id: i.id, name: i.name, note: i.note, price: i.price, quantity: i.quantity, product_id: i.variant?.id ?? null }));
-  await call(env, `orders/${order.id}.json`, { method: 'PUT', body: { order: { stage: order.stage, customer_address: addressLine({ street: s.street ?? '', subdistrict: sub, district: s.district ?? '', province: s.province ?? '', postal_code: s.postal_code ?? '' }), structural_address }, order_items: items } });
+  await call(env, `orders/${order.id}.json`, { method: 'PUT', body: { order: { stage: order.stage, customer_name: flagName(order.customer_name ?? '', structural_address), customer_address: addressLine({ street: s.street ?? '', subdistrict: sub, district: s.district ?? '', province: s.province ?? '', postal_code: s.postal_code ?? '' }), structural_address }, order_items: items } });
   const back = await call<P365Order>(env, `orders/${order.id}.json`);
   const key2 = (o: P365Order) => o.items.map((i) => `${i.variant?.code}×${i.quantity}@${i.price}`).sort().join(',');
   const ok = (back.structural_address?.subdistrict ?? '') === sub && key2(back) === key2(order) && Number(back.total) === Number(order.total);

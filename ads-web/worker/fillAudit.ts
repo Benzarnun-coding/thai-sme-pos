@@ -7,6 +7,7 @@
 
 import { postOrderChannel, type AutoEnv } from './autoFill.ts';
 import { expandCode, parseOrderNote, skuPrefix } from './orderNotes.ts';
+import { bareName } from './addressFlag.ts';
 import { call, type P365Order } from './p365fill.ts';
 
 const DAY = 86_400_000;
@@ -72,7 +73,7 @@ function addressFlags(o: P365Order): string[] {
   const f: string[] = [];
   const digits = (s: string) => s.replace(/[\s-]/g, '');
   const street = `${o.structural_address?.street ?? ''} ${o.customer_address ?? ''}`;
-  const name = (o.customer_name ?? '').replace(/^[A-Z]{1,3}-\d{4}\s+/, '').split(/\s+/)[0] ?? '';
+  const name = bareName(o.customer_name ?? '').split(/\s+/)[0] ?? '';
   if (/0\d{8,9}/.test(digits(street))) f.push('phone_in_street');
   if (name.length > 2 && street.includes(name)) f.push('name_in_street');
   if (!/^0\d{8,9}$/.test(digits(o.customer_phone ?? ''))) f.push('no_phone');

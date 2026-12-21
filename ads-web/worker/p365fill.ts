@@ -15,6 +15,7 @@ import { completeAddress, guessSubdistrict } from './thaiAddress.ts';
 import { parseOrderNote, type NoteItem } from './orderNotes.ts';
 import { loadSubstitutes, subKey } from './substitutes.ts';
 import { piaHas } from './stock.ts';
+import { addressFlag, bareName, rememberFlag } from './addressFlag.ts';
 
 export interface P365Env { P365_COOKIE?: string; P365_PAGE_ID?: string }
 
@@ -198,11 +199,12 @@ export function isPiaBillSku(sku: string): boolean {
   return PIA_BILL_SKUS.has(sku.toUpperCase().replace(/-\d+$/, ''));
 }
 
-/** `inPia`: the first item is in พี่เปีย's (BB) stock → "PP-1234" instead of "PK-1234" (Moss, idea #38); out of stock → the SKU's own prefix. */
-export function billName(no: number, firstSku: string | null, name: string, inPia = false): string {
+/** `inPia`: the first item is in พี่เปีย's (BB) stock → "PP-1234" instead of "PK-1234" (Moss, idea #38); out of stock → the SKU's own prefix.
+ * `flag`: "⛔ขาดตำบล"/"⛔ขาดอำเภอ" in front while the address lacks it (addressFlag.ts, Benz 21 Dec). */
+export function billName(no: number, firstSku: string | null, name: string, inPia = false, flag = ''): string {
   const wh = inPia ? 'PP' : (firstSku ?? '').split('-')[1]?.toUpperCase() ?? '';
   const prefix = wh ? `${wh === 'CN' ? 'C' : wh}-${String(no).slice(-4)} ` : '';
-  return `${prefix}${name.replace(/^[A-Z]{1,3}-\d{4}\s+/, '').trim()}`;
+  return `${flag ? `${flag} ` : ''}${prefix}${bareName(name)}`;
 }
 
 // ---- the plan ----
@@ -252,7 +254,9 @@ export interface FillPlan {
 export function fillTambon(address: PlanAddress, warnings: string[], customerSaid: string[]): PlanAddress & { guess?: FillPlan['tambon_guess'] } {
   if (address.subdistrict.trim() || !address.district.trim() || !/^\d{5}$/.test(address.postal_code)) return address;
   const g = guessSubdistrict(address.district, address.province, address.postal_code, [address.street, ...customerSaid]);
-  if (!g.sub || !g.how) return address;
+  // Only when district + postcode leave one name (Benz 21 Dec: otherwise leave ตำบล blank, the bill gets ⛔ขาดตำบล):
+  // a name picked from a village in the chat (`clue`) was a guess, and 3 of 15 picks were wrong on 27 Oct.
+  if (!g.sub || g.how !== 'only') return address;
   const i = warnings.indexOf('ที่อยู่: ไม่มีตำบล/แขวง');
   const why = g.how === 'only' ? 'อำเภอ + รหัสไปรษณีย์มีตำบลเดียว' : `เจอชื่อ "${g.sub}" ในที่อยู่/แชทลูกค้า (จาก ${g.candidates.length} ตำบลที่เป็นไปได้)`;
   const w = `ที่อยู่: ระบบใส่ตำบล ${g.sub} ให้เอง (${why}) — ช่วยเช็กก่อนส่ง`;
@@ -407,7 +411,7 @@ export async function planFill(env: FillEnv, note: { psid: string; at: string; t
   }
   // No recipient name in the chat: the customer's Facebook name (Page365's customer name) is used (Benz 15 Oct).
   const pia = !!(env.DB && lines[0]?.sku && isPiaBillSku(lines[0].sku) && await piaHas(env.DB, lines[0].sku, lines[0].qty).catch(() => false));
-  const bill_name = draft ? billName(draft.no, lines[0]?.sku ?? null, address?.name || draft.customer_name || '', pia) : null;
+  const bill_name = draft ? billName(draft.no, lines[0]?.sku ?? null, address?.name || draft.customer_name || '', pia, addressFlag(address ?? draft.structural_address)) : null;
   return { order: draft ? { id: draft.id, no: draft.no, stage: draft.stage } : null, lines, pia, payment: parsed.payment, shipping_id, shipping_option, subtotal, shipping, discount: Math.max(0, discount), total, chat_total, bill_name, address, problems, warnings, said, notes, ...(tambon_guess ? { tambon_guess } : {}) };
 }
 
@@ -469,7 +473,8 @@ export async function applyFill(env: FillEnv, note: { psid: string; at: string; 
     return { id: it.id, name: it.name, note: it.note, price: l.price ?? 0, quantity: l.qty, product_id: l.variant_id };
   });
   const a = plan.address ? { ...plan.address, street: cleanStreet(plan.address.street, [plan.address.name, added.customer_name ?? ''], plan.address.phone) } : null;
-  const name = billName(plan.order.no, plan.lines[0]?.sku ?? null, a?.name || added.customer_name || '', plan.pia);
+  // No อำเภอ/ตำบล on the address the bill ends up with (ours, else Page365's own): ⛔ in front of the name (addressFlag.ts).
+  const name = billName(plan.order.no, plan.lines[0]?.sku ?? null, a?.name || added.customer_name || '', plan.pia, addressFlag(a ?? added.structural_address));
   const customer = a ? {
     customer_name: name,
     customer_phone: a.phone,
@@ -480,6 +485,7 @@ export async function applyFill(env: FillEnv, note: { psid: string; at: string; 
 
   // 3. Read it back: the right SKUs and the total from the note, or report it.
   const order = await checkBack(env, plan, orderId);
+  if (env.DB) await rememberFlag(env.DB, order).catch(() => null);
   if (plan.tambon_guess && env.DB) await audit(env.DB, 'อัตโนมัติ', 'fill.tambon_guess', String(plan.order.no), { ...plan.tambon_guess, district: plan.address?.district, postal_code: plan.address?.postal_code }).catch(() => null);
   return { plan, order };
 }
@@ -511,7 +517,7 @@ export function cleanStreet(street: string, names: string[], phone: string): str
   // The recipient's name (with or without คุณ/ชื่อ), word by word for full names.
   s = s.replace(/(?:ชื่อ(?:ผู้รับ)?|ผู้รับ|คุณ)\s*:?\s*/g, ' ');
   for (const n of names) {
-    const words = n.replace(/^[A-Z]{1,3}-\d{4}\s+/, '').split(/\s+/).filter((w) => w.length >= 2 && !/\d/.test(w));
+    const words = bareName(n).split(/\s+/).filter((w) => w.length >= 2 && !/\d/.test(w));
     for (const w of words) s = s.split(w).join(' ');
   }
   return s.replace(/\s*[,/]\s*(?=[,/]|$)/g, ' ').replace(/^[\s,/:-]+|[\s,/:-]+$/g, '').replace(/\s+/g, ' ').trim();
