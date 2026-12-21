@@ -7,12 +7,16 @@ reviewed and the app is live." Until the review passes, a refused question goes 
 ## Benz does in Meta (developers.facebook.com → app 1410718820800711)
 
 1. Business Verification of the Business Manager that owns the app (company papers, phone/domain in the company's name). Skip if done.
-2. App Settings → Basic: icon 1024×1024, category Business, contact e-mail, Privacy Policy URL and User Data Deletion URL = `https://pkjeans-ads.ads-web.workers.dev/webhook/privacy`.
+2. App Settings → Basic: icon 1024×1024, category Business, contact e-mail, Privacy Policy URL = `https://pkjeans-ads.ads-web.workers.dev/webhook/privacy`; User Data Deletion: choose "Data deletion callback URL" = `https://pkjeans-ads.ads-web.workers.dev/webhook/meta/deletion` (signed with the app secret, answers with a status link; c8f5d78).
 3. App Review → Permissions and Features: request Advanced Access for `pages_messaging` (plus `pages_show_list`, `pages_manage_metadata`, `pages_read_engagement` if it asks).
 4. Data Handling Questions: processors = Cloudflare (hosting); chat text kept 30 days, addresses not stored; no data sold or shared.
 5. Before submitting, switch the reviewer's test on (below); after the result, switch it off. Approved → switch the app to Live.
 
 Testing before approval: add a person as a Tester (App Roles); questions to them are sent even in development mode.
+
+## Status
+
+- 21 Dec 2026: reviewer test switched on (Benz: "ทำเรื่องต่อให้จบเลย"); 103 questions refused 27 Oct–21 Dec, none sent. Next: Benz sends `test tambon 81120` to the Page from his own account (an app admin, so it is answered even before review), then submits steps 2–4. Switch the test off after the result.
 
 ## Reviewer test (ships off)
 
