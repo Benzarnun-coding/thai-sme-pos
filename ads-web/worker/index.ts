@@ -32,6 +32,7 @@ import { addCompetitorCheck, deleteCompetitor, deleteCompetitorAd, listCompetito
 import { friendlyD1Error, friendlyMetaError, insertBudgetChanges, loadMetaData, MetaCacheError, patchCachedEntity, recentBudgetChanges, type MetaData } from './metadata.ts';
 import { PRIVACY_HTML } from './privacy.ts';
 import { deletionStatusPage, handleDeletionCallback } from './dataDeletion.ts';
+import { autoDays, LATE_DAYS, LATE_DRY, LATE_LIVE, LATE_MAX_DAYS, LATE_SWITCH, lateAction, lateBills, lateDays, lateStep, newLateJob, type LateJob } from './lateBills.ts';
 import { parseRange, salesData } from './sales.ts';
 import { choosePage, fillPages, isMain, loadSplit, pageBills, PAGES, recordKnownMain, savePages, secondPageSpend, setSplit, type BillPage, type ShopPage } from './pageSplit.ts';
 import { listImportMaps, profitData, saveImportMap, saveMpOrders, validateMpOrders } from './mpOrders.ts';
@@ -788,6 +789,8 @@ export default {
         const [s, done, fileIn] = await Promise.all([loadSettings(env.DB), morningDone(env.DB, now), yesterdayFileIn(env.DB, now)]);
         const next = morningDecision({ wait: s.guardrails.morning_wait === true, now, done, fileIn });
         if (next.run) await rulesRun(env, true, next.trigger);
+        // Bills filled in after their day was read (lateBills.ts, switch off by default): after the rule run, never before it.
+        else if (await lateTick(env).catch((err) => { console.error('late bills', err); return false; })) return;
         else await autoDup(env).catch((err) => console.error('auto dup', err));
       })().catch((err) => console.error('morning run', err)));
     } else if (event.cron === RULES_CRON) {
@@ -1096,6 +1099,31 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     if (!job || job.date !== date || input?.restart === true) job = newJob(date, true);
     if (job.phase !== 'done') job = await fetchStep(env, ctx, job);
     await saveJob(env.DB, DRY_KEY, job);
+    return json(jobView(job));
+  }
+  // Bills filled in after their day was read (lateBills.ts): switch and saving = owner; without `save` it is a dry run. One step per call.
+  if (path === '/api/p365/late' && method === 'GET') {
+    const [on, live, dry] = await Promise.all([lateOn(env.DB), loadJob(env.DB, LATE_LIVE), loadJob(env.DB, LATE_DRY)]);
+    return json({ on, live: live && jobView(live), dry: dry && jobView(dry) });
+  }
+  if (path === '/api/p365/late' && method === 'PUT') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    const on = (await body())?.on === true;
+    await env.DB.prepare('INSERT OR REPLACE INTO meta_capi (key, value) VALUES (?, ?)').bind(LATE_SWITCH, on ? 'on' : 'off').run();
+    await audit(env.DB, user, 'p365.late', on ? 'on' : 'off', {});
+    return json({ on });
+  }
+  if (path === '/api/p365/late' && method === 'POST') {
+    const input = await body();
+    const save = input?.save === true;
+    if (save && role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    const from = String(input?.from ?? bkkDate(LATE_DAYS)), to = String(input?.to ?? bkkDate(1));
+    if (![from, to].every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)) || from > to || to >= bkkDate(0) || (Date.parse(to) - Date.parse(from)) / 86_400_000 >= LATE_MAX_DAYS) throw new BadRequest(`เลือกวันที่ผ่านมาแล้ว ไม่เกิน ${LATE_MAX_DAYS} วัน`);
+    const key = save ? LATE_LIVE : LATE_DRY;
+    let job = (await loadJob(env.DB, key)) as LateJob | null;
+    if (!job || job.from !== from || job.to !== to || input?.restart === true) job = newLateJob(from, to, await autoDays(env.DB, from, to), !save);
+    if (job.phase !== 'done') job = await lateRun(env, job, user);
+    await saveJob(env.DB, key, job);
     return json(jobView(job));
   }
   // What our ทุน would change to from Page365's costs (p365Costs.ts); POST applies it now (the upload also does).
@@ -3209,6 +3237,42 @@ async function fetchStep(env: Env, ctx: ExecutionContext, job: FetchJob): Promis
   job.finished_at = new Date().toISOString();
   job.orders = []; // done: the books hold them; keep only the summary
   return job;
+}
+
+const lateOn = async (db: D1Database) => (await db.prepare('SELECT value FROM meta_capi WHERE key = ?').bind(LATE_SWITCH).first<{ value: string }>())?.value === 'on';
+
+/** One step of the late-bill job; when all is read it adds the bills (or, dry, only says which). */
+async function lateRun(env: Env, job: LateJob, by: string): Promise<LateJob> {
+  if (job.phase !== 'ready') await lateStep(env.DB, job, p365Deps(env, (path) => p365Call(env, path), (psids, max) => nameHashes(env, psids, max)));
+  if (job.error) job.tries_failed++;
+  if (job.phase !== 'ready') return job;
+  const { add, left } = await lateBills(env.DB, job, env.META_WEBHOOK_VERIFY_TOKEN ?? '');
+  const shown = new Map(job.orders.map((o) => [String(o.order_no), o]));
+  job.days = lateDays(add, new Set(add.filter((o) => shown.get(o.order_no)?.page !== 'main').map((o) => o.order_no)));
+  const total = add.reduce((t, o) => t + o.total, 0);
+  if (!job.dry && add.length) {
+    await saveOrders(env.DB, add, AUTO_BY);
+    await savePages(env.DB, add.map((o) => ({ order_no: o.order_no, date: o.date, page: shown.get(o.order_no)?.page ?? 'unknown', opener: shown.get(o.order_no)?.opener ?? null })));
+    for (const d of job.days) await refreshP365Day(env, d.date);
+    await audit(env.DB, by, 'p365.late.add', `${job.from}..${job.to}`, { bills: add.map((o) => o.order_no), total, left: left.map((x) => ({ order_no: x.order.order_no, why: x.why })) });
+    await syncP365Costs(env.DB, by, { apply: true }).catch((err) => console.error('p365 costs', err));
+  }
+  job.result = { saved: !job.dry && add.length > 0, why: `${job.dry ? 'ทดลอง — ไม่ได้บันทึก · ' : ''}${add.length ? `บิลที่เติมทีหลัง ${add.length} ใบ` : 'ไม่มีบิลตกหล่น'}${left.length ? ` · ไม่เพิ่ม ${left.map((x) => `#${x.order.order_no} (${x.why})`).join(', ')}` : ''}`, orders: add.length };
+  job.phase = 'done'; job.finished_at = new Date().toISOString(); job.orders = [];
+  return job;
+}
+
+/** Morning tick once the day's own work is over: one step of today's late-bill job. True when it used the tick. */
+async function lateTick(env: Env): Promise<boolean> {
+  if (!(await lateOn(env.DB)) || !(await fetchOn(env.DB))) return false;
+  let job = (await loadJob(env.DB, LATE_LIVE)) as LateJob | null;
+  const act = lateAction(job, bkkDate(0));
+  if (act === 'skip') return false;
+  if (act === 'new' || !job) { const from = bkkDate(LATE_DAYS), to = bkkDate(1); job = newLateJob(from, to, await autoDays(env.DB, from, to), false); }
+  job = await lateRun(env, job, AUTO_BY);
+  await saveJob(env.DB, LATE_LIVE, job);
+  if (job.error) console.error('late bills', job.error);
+  return true;
 }
 
 /** The admins' order notes typed that Bangkok day (one per order, roughly). */

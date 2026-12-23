@@ -156,6 +156,16 @@ the confident ones must be right ≥ 99% and be ≥ 60% of all notes; first time
 (`note_shadow_ready_at`). Going live is still Benz's switch. Prompts also carry what admins actually charged in the last
 7 days per model, pieces and payment (`priceHints`), since early misses were mostly COD +50 / promo totals.
 
+## Bills filled in after their day was read (Benz 2026-12-23; `worker/lateBills.ts`, ships off)
+
+The 08:00 fetch leaves empty drafts out and never read a day twice, so a draft an admin filled later was lost: 1–22 Dec 224
+paid bills, ฿118,431 (15–22 Dec: 104, ฿59,362). Now, each morning after the rule run, the bill list of the last 8 days is walked
+(GET only) and filled bills missing from the books are read and added, credited, given their page and their cost.
+- Only adds: bills in the books, bills marked "ไม่นับ" and days uploaded as a file are left alone. Duplicates and impossible
+  prices are named in the result, not added. A 0-baht bill is not looked at.
+- Card "เก็บบิลที่เติมทีหลัง" under the fetch card: dry run (nothing saved) and switch `meta_capi` `p365_late` (owner). Off with `p365_fetch` too.
+- By hand: `POST /api/p365/late {from, to, save}`, one step per call, ≤ 31 days; without `save` it is a dry run, `save` = owner. Audit `p365.late.add`.
+
 ## Which page a bill came from (Benz 2026-12-23)
 
 The fetch also records main / unknown and who opened the bill (`p365_order_pages`). With the split on, only main-page bills are

@@ -90,6 +90,15 @@ try {
     await visible('button:has-text("801")');
   });
 
+  await step('เก็บบิลที่เติมทีหลัง: starts off, the owner can switch it on', async () => {
+    await page.goto(`${base}/#sales`);
+    const card = page.locator('.banner:has-text("เก็บบิลที่เติมทีหลัง")').last();
+    await card.locator('text=ปิดอยู่').waitFor({ timeout: 10_000 });
+    if (process.env.E2E_SHOTS) await card.screenshot({ path: `${process.env.E2E_SHOTS}/late.png` });
+    await card.locator('button:has-text("(เจ้าของ)")').click();
+    await card.locator('text=เปิดอยู่').waitFor({ timeout: 10_000 });
+  });
+
   await step('แยกเพจ: starts off; switch on, choose a page, look at one page on ยอดขาย and กำไร', async () => {
     const range = async () => { await page.locator('input[type=date]').first().fill('2026-12-20'); await page.locator('input[type=date]').nth(1).fill('2026-12-22'); };
     await page.goto(`${base}/catalog/sales`);

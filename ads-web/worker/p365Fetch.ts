@@ -54,6 +54,8 @@ export interface DetailOrder {
 export interface FetchedOrder extends UploadedOrder { page?: 'main' | 'unknown'; opener?: string | null; psid?: string | null; name_hash?: string | null; variants?: { id: number; product_id: number; qty: number; cost: number | null }[] }
 
 export interface FetchJob {
+  /** late bills (lateBills.ts): the job covers these days instead of `date` */
+  dates?: string[];
   /** which attempt of the day this is (1 = the first); see `fetchAction` */
   tries?: number;
   date: string;
@@ -166,7 +168,7 @@ export async function step(job: FetchJob, deps: StepDeps, budget = STEP_BUDGET):
       // A bill deleted since the list was read answers with no body (1 Dec: "reading 'stage'" stopped three steps).
       if (!d) continue;
       if (!countsAsSale(d)) { job.excluded.push({ no: d.no, stage: d.stage === 'draft' ? 'draft (ว่าง)' : d.stage }); continue; }
-      if (bkkDay(d.created_at) !== job.date) continue;
+      if (!(job.dates ?? [job.date]).includes(bkkDay(d.created_at))) continue;
       if (!job.orders.some((o) => o.order_no === String(d.no))) job.orders.push(toUploaded(d));
     }
     while (job.phase === 'cost' && used < budget) {

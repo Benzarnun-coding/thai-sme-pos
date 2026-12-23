@@ -181,8 +181,7 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
   red warning and `null`, never 0. That account is never written to (a test holds this).
 - `/catalog/profit` and `/catalog/sales`: เพจหลัก / เพจสอง / รวม (marketplaces only under รวม) and the unknown count.
 - Days uploaded as a file: `fillPages` reads each bill's page from Page365, a step per morning tick (or `POST /api/page-split/fill`).
-- Known gap (23 Dec): bills still empty at the 08:00 fetch and filled in later never come in: 104 paid bills, ฿59,362 for
-  15–22 Dec, 42 of them without a Messenger customer, so page two's sales read too low until that is fixed.
+- Bills filled in after the 08:00 fetch used to be missing (many of page two's): `docs/orders.md`, "Bills filled in after their day was read".
 
 ## Stock `/catalog/stock` (Benz 2026-10-15; replaces the "Stock BB" sheet)
 

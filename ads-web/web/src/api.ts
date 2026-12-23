@@ -344,6 +344,9 @@ export interface CatalogPrice { key: string; tab: string; spu: string; price: nu
 export interface CatalogAlias { alias: string; sku: string; force?: boolean; created_by: string; created_at: string }
 export interface CatalogLabel { key: string; tab: string; spu: string; label: string; updated_by: string; updated_at: string }
 export interface CatalogMeta { version: string; tabs: CatalogTab[]; web: WebSku[]; images: CatalogImage[]; suppliers: CatalogSupplier[]; supplier_sizes: CatalogSizeSupplier[]; prices: CatalogPrice[]; sell_prices: CatalogPrice[]; labels: CatalogLabel[]; aliases: CatalogAlias[]; sheet_configured: boolean }
+/** Bills filled in after their day was read (worker/lateBills.ts) */
+export interface LateJob { from: string; to: string; phase: string; error: string | null; started_at: string; days: { date: string; bills: number; total: number; no_customer: number }[]; result: { saved: boolean; why: string; orders: number } | null }
+
 export type ShopPage = 'main' | 'second' | 'unknown';
 export interface SplitState { on: boolean; since: string }
 export interface PageBill { order_no: string; date: string; created_at: string; total: number; units: number; items: string; opener: string | null; auto_page: string | null; manual_page: ShopPage | null; manual_by: string | null }
@@ -443,6 +446,9 @@ export const api = {
   importMaps: () => call<{ maps: ImportMap[] }>('GET', '/api/mp-import-maps'),
   saveImportMap: (signature: string, map: MoneyMap, platform: Platform | 'auto') => call<{ ok: true }>('PUT', '/api/mp-import-map', { signature, map, platform }),
   saveMpOrders: (file: string, orders: MpOrder[]) => call<{ saved: number }>('PUT', '/api/mp-orders', { file, orders }),
+  p365Late: () => call<{ on: boolean; live: LateJob | null; dry: LateJob | null }>('GET', '/api/p365/late'),
+  p365LateSwitch: (on: boolean) => call<{ on: boolean }>('PUT', '/api/p365/late', { on }),
+  p365LateDry: (restart: boolean) => call<LateJob>('POST', '/api/p365/late', { restart }),
   pageSplit: (from: string, to: string) => call<SplitState & { bills: PageBill[] }>('GET', `/api/page-split?from=${from}&to=${to}`),
   pageSplitSwitch: (on: boolean) => call<SplitState & { dates: string[] }>('PUT', '/api/page-split', { on }),
   pageSplitRecredit: (date: string) => call<{ date: string }>('POST', '/api/page-split/recredit', { date }),

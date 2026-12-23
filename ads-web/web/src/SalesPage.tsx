@@ -626,6 +626,7 @@ function P365UploadCard({ window, onUploaded, campaignName }: { window: Window; 
       )}
       <ExcludedBills onChanged={() => { load(); onUploaded(); }} />
       <P365FetchBox latest={list.find((u) => u.uploaded_by !== 'auto:page365')?.date ?? null} />
+      <LateBillsBox />
     </section>
   );
 }
@@ -682,6 +683,43 @@ function ExcludedBills({ onChanged }: { onChanged: () => void }) {
  * The system fetching yesterday's orders from Page365 itself (worker/p365Fetch.ts), switched off until Benz turns it on.
  * Dry run: fetch a day that เคน already uploaded and compare (nothing saved).
  */
+/** Bills an admin filled in after the morning fetch had read that day (worker/lateBills.ts). */
+function LateBillsBox() {
+  const { toast } = useUi();
+  const [state, setState] = useState<Awaited<ReturnType<typeof api.p365Late>> | null>(null);
+  const [busy, setBusy] = useState('');
+  const load = () => api.p365Late().then(setState).catch(() => setState(null));
+  useEffect(() => { load(); }, []);
+  if (!state) return null;
+  async function dryRun() {
+    try {
+      for (let i = 0; i < 25; i++) {
+        setBusy(`กำลังหา… (รอบ ${i + 1})`);
+        const job = await api.p365LateDry(i === 0);
+        if (job.error) { toast(job.error, 'bad'); break; }
+        if (job.phase === 'done') break;
+      }
+      await load();
+    } catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(''); }
+  }
+  async function toggle() {
+    try { await api.p365LateSwitch(!state!.on); await load(); } catch (e: any) { toast(e.message, 'bad'); }
+  }
+  const last = state.dry && (!state.live || state.dry.started_at > state.live.started_at) ? state.dry : state.live;
+  return (
+    <div className="banner" style={{ marginTop: 12 }}>
+      <div className="row gap wrap" style={{ alignItems: 'center' }}>
+        <b>เก็บบิลที่เติมทีหลัง</b>
+        <span className={state.on ? 'good' : 'muted'}>{state.on ? 'เปิดอยู่' : 'ปิดอยู่'}</span>
+        <button className="ghost small" disabled={!!busy} onClick={dryRun}>{busy || 'ทดลองหา 8 วันล่าสุด'}</button>
+        <button className="ghost small" onClick={toggle}>{state.on ? 'ปิด' : 'เปิด'} (เจ้าของ)</button>
+      </div>
+      <div className="muted small" style={{ margin: '4px 0' }}>ทุกเช้าหลังรอบกฎแอด เพิ่มบิลที่ยังว่างตอนดึง 08:00 แต่มีของแล้ว · ไม่แก้บิลที่มีอยู่</div>
+      {last?.result && <div className="small">{thaiDay(last.from)} – {thaiDay(last.to)}: {last.result.why}{last.days.length ? ` · ${baht(last.days.reduce((t, d) => t + d.total, 0))} · ไม่มีลูกค้า Facebook ${num(last.days.reduce((t, d) => t + d.no_customer, 0))} ใบ` : ''}</div>}
+    </div>
+  );
+}
+
 function P365FetchBox({ latest }: { latest: string | null }) {
   const { toast } = useUi();
   const [state, setState] = useState<{ on: boolean; live: P365FetchJob | null; dry: P365FetchJob | null } | null>(null);
