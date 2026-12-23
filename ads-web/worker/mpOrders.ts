@@ -6,6 +6,7 @@
 import { cleanSku } from '../web/src/catalog.ts';
 import type { OrderFees } from './db.ts';
 import { loadOrders, orderFees } from './p365.ts';
+import { loadSplit, type SecondSpend, type ShopPage, type SplitState } from './pageSplit.ts';
 import { BadRequest } from './validate.ts';
 
 const PLATFORMS = ['TikTok', 'Shopee', 'Lazada'];
@@ -83,12 +84,16 @@ export async function saveImportMap(db: D1Database, input: any, user: string): P
 
 export interface ProfitData {
   from: string; to: string;
-  page365: { order_no: string; date: string; total: number; fee: number; items: { sku: string; name: string; qty: number; price: number }[] }[];
+  page365: { order_no: string; date: string; total: number; fee: number; page?: ShopPage; items: { sku: string; name: string; qty: number; price: number }[] }[];
   marketplace: (MpOrderRow & { file: string })[];
   /** Order-sheet items (first appearance) of marketplace orders first seen in the range or with money in it */
   sheetItems: { order_no: string; date: string; store: string; sku: string; qty: number }[];
   spend: { date: string; spend: number }[] | null;
   spendError: string | null;
+  /** The two-page split (pageSplit.ts). On: `spend` is the main account's, `spend2` page two's (null = couldn't be read, never 0) */
+  split: SplitState;
+  spend2: { date: string; spend: number }[] | null;
+  spend2Error: string | null;
   page365Days: string[];
   mpFiles: { file: string; orders: number; updated_by: string; updated_at: string }[];
 }
@@ -99,10 +104,11 @@ export function datesBetween(from: string, to: string): string[] {
   return out;
 }
 
-export async function profitData(db: D1Database, from: string, to: string, fees: OrderFees, spend: () => Promise<{ date: string; spend: number }[]>): Promise<ProfitData> {
+export async function profitData(db: D1Database, from: string, to: string, fees: OrderFees, spend: () => Promise<{ date: string; spend: number }[]>, spend2?: (from: string, to: string) => Promise<SecondSpend>): Promise<ProfitData> {
+  const split = await loadSplit(db);
   const FIRST = `first AS (SELECT order_no, sku, MIN(upload_id) AS upload_id FROM purchase_items GROUP BY order_no, sku),
     seen AS (SELECT order_no, MIN(substr(upload_id, 1, 10)) AS date FROM purchase_items GROUP BY order_no)`;
-  const [orders, batch, spendRows] = await Promise.all([
+  const [orders, batch, spendRows, second] = await Promise.all([
     loadOrders(db, datesBetween(from, to)),
     db.batch([
       db.prepare(
@@ -124,14 +130,16 @@ export async function profitData(db: D1Database, from: string, to: string, fees:
       db.prepare('SELECT file, COUNT(*) AS orders, MAX(updated_by) AS updated_by, MAX(updated_at) AS updated_at FROM mp_orders GROUP BY file ORDER BY updated_at DESC LIMIT 10'),
     ]),
     spend().then((r) => ({ rows: r, error: null as string | null }), (e: unknown) => ({ rows: null, error: e instanceof Error ? e.message : String(e) })),
+    // Page two's ads only count from the day its bills are told apart.
+    split.on && spend2 ? spend2(from < split.since ? split.since : from, to) : { rows: null, error: null },
   ]);
   const [mp, items, days, files] = batch;
   return {
     from, to,
-    page365: orders.map((o) => ({ order_no: o.order_no, date: o.date, total: o.total, fee: Math.round(orderFees(o, fees) * 100) / 100, items: o.items.map((i) => ({ sku: i.sku, name: i.name, qty: i.qty, price: i.price })) })),
+    page365: orders.map((o) => ({ order_no: o.order_no, date: o.date, total: o.total, fee: Math.round(orderFees(o, fees) * 100) / 100, ...(split.on ? { page: o.page } : {}), items: o.items.map((i) => ({ sku: i.sku, name: i.name, qty: i.qty, price: i.price })) })),
     marketplace: (mp.results as any[]).map((r) => ({ ...r, items: r.items ? JSON.parse(r.items) : null })),
     sheetItems: (items.results as ProfitData['sheetItems']).map((r) => ({ ...r, qty: Number(r.qty) || 0 })),
-    spend: spendRows.rows, spendError: spendRows.error,
+    spend: spendRows.rows, spendError: spendRows.error, split, spend2: second.rows, spend2Error: second.error,
     page365Days: (days.results as { date: string }[]).map((r) => r.date),
     mpFiles: files.results as ProfitData['mpFiles'],
   };

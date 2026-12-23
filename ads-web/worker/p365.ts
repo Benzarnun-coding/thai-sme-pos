@@ -6,6 +6,7 @@
 import { bkkDate } from './conversionStore.ts';
 import { loadAdjustments, subtractAdjustments } from './metaAdjust.ts';
 import type { OrderFees } from './db.ts';
+import { effectivePage, isMain, loadSplit, PAGE_JOIN, type ShopPage } from './pageSplit.ts';
 
 /** What the team deducts from one order besides product cost: COD fee (COD orders only), loss, shipping, VAT, packaging. */
 export function orderFees(o: Pick<StoredOrder, 'total' | 'payment' | 'shipping'>, f: OrderFees): number {
@@ -50,6 +51,8 @@ export interface StoredOrder {
   name_hash: string | null;
   campaign_id: string | null;
   match: 'customer' | 'exact' | 'approx' | 'none';
+  /** Which Facebook page the bill came from (pageSplit.ts); set by loadOrders, 'main' for every bill while the split is off. */
+  page?: ShopPage;
 }
 
 /** "501/3 ยีนส์กระบอกเล็ก... (5013-PK-BL-30) (5013-PK-BL-30) x1 THB 369.0" → one item per "(SKU) xN THB P". */
@@ -304,8 +307,15 @@ export async function updateCredits(db: D1Database, orders: StoredOrder[]): Prom
 
 export async function loadOrders(db: D1Database, dates: string[]): Promise<StoredOrder[]> {
   if (!dates.length) return [];
-  const { results } = await db.prepare('SELECT * FROM p365_orders WHERE date IN (SELECT value FROM json_each(?)) ORDER BY created_at').bind(JSON.stringify(dates)).all<any>();
-  return results.map((r) => ({ ...r, items: JSON.parse(r.items || '[]') as OrderItem[] }));
+  const [split, { results }] = await Promise.all([
+    loadSplit(db),
+    db.prepare(`SELECT o.*, p.auto_page, p.manual_page FROM p365_orders o ${PAGE_JOIN} WHERE o.date IN (SELECT value FROM json_each(?)) ORDER BY o.created_at`).bind(JSON.stringify(dates)).all<any>(),
+  ]);
+  return results.map(({ auto_page, manual_page, ...r }) => {
+    const page = effectivePage(split, r.date, { auto_page, manual_page });
+    // A bill of another page is never a main-page ad's sale, even before the day is credited again.
+    return { ...r, ...(page === 'main' ? {} : { campaign_id: null, match: 'none' }), page, items: JSON.parse(r.items || '[]') as OrderItem[] };
+  });
 }
 
 export async function loadUploads(db: D1Database, dates: string[]): Promise<Map<string, { orders: number; uploaded_at: string; uploaded_by: string }>> {
@@ -329,7 +339,8 @@ export async function recreditDates(db: D1Database, dates: string[]): Promise<Re
   for (const d of dates) {
     const os = orders.filter((o) => o.date === d);
     if (!os.length) continue;
-    out[d] = creditOrders(os, fixed.filter((h) => h.date === d), refs);
+    // Only the main page's bills can be its ads' sales (pageSplit.ts); the rest stay without an ad.
+    out[d] = creditOrders(os.filter(isMain), fixed.filter((h) => h.date === d), refs);
   }
   await updateCredits(db, orders);
   return out;

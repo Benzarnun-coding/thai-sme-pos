@@ -90,6 +90,35 @@ try {
     await visible('button:has-text("801")');
   });
 
+  await step('แยกเพจ: starts off; switch on, choose a page, look at one page on ยอดขาย and กำไร', async () => {
+    const range = async () => { await page.locator('input[type=date]').first().fill('2026-12-20'); await page.locator('input[type=date]').nth(1).fill('2026-12-22'); };
+    await page.goto(`${base}/catalog/sales`);
+    await range();
+    await visible('.page-bills:has-text("แยกเพจปิดอยู่")');
+    if (await page.locator('[aria-label="เพจ"]').count()) throw new Error('page tabs show while the split is off');
+    await page.click('.page-bills button:has-text("เปิดแยกเพจ")');
+    await visible('.page-bills button:has-text("ปิดแยกเพจ")');
+    await visible('[aria-label="เพจ"]');
+    const row = page.locator('.page-bills tr:has-text("#90002")');
+    await Promise.all([page.waitForResponse((r) => r.url().includes('/api/page-split/bill') && r.ok()), row.locator('button:has-text("เพจสอง")').click()]);
+    await visible('.page-bills summary:has-text("เลือกเองแล้ว")');
+    await page.goto(`${base}/catalog/profit`);
+    await range();
+    await page.click('[aria-label="เพจ"] button:has-text("เพจสอง")');
+    await visible('.error:has-text("อ่านค่าแอดเพจสองไม่ได้")');
+    await visible('.kpi:has-text("599")');
+    if (process.env.E2E_SHOTS) for (const [w, h] of [[1280, 900], [375, 812]]) for (const colorScheme of ['light', 'dark']) {
+      await page.setViewportSize({ width: w, height: h }); await page.emulateMedia({ colorScheme });
+      for (const p of ['sales', 'profit']) {
+        await page.goto(`${base}/catalog/${p}`); await range(); await visible('[aria-label="เพจ"]'); await page.waitForTimeout(700);
+        const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        if (wide > 0) console.log(`wide ${p} ${w}: ${wide}px`);
+        await page.screenshot({ path: `${process.env.E2E_SHOTS}/${p}-${w}-${colorScheme}.png`, fullPage: true });
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+  });
+
   await step('the manual PDF is served', async () => {
     const r = await fetch(`${base}/studio-guide.pdf`);
     if (!r.ok || !(r.headers.get('content-type') ?? '').includes('pdf')) throw new Error(`HTTP ${r.status}`);

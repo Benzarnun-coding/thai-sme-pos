@@ -41,7 +41,7 @@ const todayBkk = () => new Date(Date.now() + 7 * 3_600_000).toISOString().slice(
 export function SalesPage({ data, onOpenCampaign }: { data: Overview; onOpenCampaign: (id: string) => void }) {
   const { toast } = useUi();
   const [window, setWindow] = useState<Window>('last_14d');
-  const [report, setReport] = useState<{ rows: SalesRow[]; uploaded: string[]; fetched_at: string; warning: string | null } | null>(null);
+  const [report, setReport] = useState<{ rows: SalesRow[]; uploaded: string[]; main_only?: boolean; fetched_at: string; warning: string | null } | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState('');
   const [date, setDate] = useState<string | null>(null);
@@ -104,6 +104,7 @@ export function SalesPage({ data, onOpenCampaign }: { data: Overview; onOpenCamp
         </div>
       </div>
       <P365UploadCard window={window} onUploaded={() => setReloadKey((k) => k + 1)} campaignName={(id) => data.campaigns.find((c) => c.id === id)?.name ?? `แคมเปญ ${id}`} />
+      {report?.main_only && <p className="small muted">วันที่มีไฟล์ Page365 นับเฉพาะบิลเพจหลัก · เพจสองและบิลไม่ทราบเพจดูที่ <a href="/catalog/sales">ยอดขาย</a> และ <a href="/catalog/profit">กำไร</a></p>}
       {report?.warning && <div className="banner">{report.warning}</div>}
       {error && <div className="error">{error}</div>}
       {!report && !error && <div className="skeleton" style={{ height: 320 }} />}

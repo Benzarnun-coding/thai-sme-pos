@@ -8,13 +8,15 @@ import type { Entity, Window } from '../../ads-engine/src/types.ts';
 import { windowDates } from './conversionStore.ts';
 import { loadOrders, loadUploads, type StoredOrder } from './p365.ts';
 import { loadAdjustments, type Adjustment } from './metaAdjust.ts';
+import { isMain } from './pageSplit.ts';
 
 /** Windows the overlay touches: the short ones rules use for decisions (longer ones feed the economics estimate). */
 const OVERLAY: Window[] = ['yesterday', 'last_3d', 'last_7d', 'last_14d'];
 
 /**
  * A day is trusted only when most of its orders were credited to some campaign; otherwise (hourly purchases not
- * synced, a bad file) every campaign would look like it sold nothing, and the rules would cut the lot.
+ * synced, a bad file) every campaign would look like it sold nothing, and the rules would cut the lot. Page two's bills
+ * don't count either way; bills of an unknown page count as not credited, so a day nobody has sorted isn't trusted.
  */
 export const MIN_CREDITED_SHARE = 0.8;
 
@@ -23,12 +25,12 @@ export interface DayActual { revenue: number; orders: number }
 /** Per date, per campaign: real revenue and orders, for the dates that are uploaded and credited well enough. */
 export function actualDays(orders: StoredOrder[], uploaded: Set<string>): { days: Map<string, Map<string, DayActual>>; weak: string[] } {
   const byDate = new Map<string, StoredOrder[]>();
-  for (const o of orders) if (uploaded.has(o.date)) byDate.set(o.date, [...(byDate.get(o.date) ?? []), o]);
+  for (const o of orders) if (uploaded.has(o.date) && o.page !== 'second') byDate.set(o.date, [...(byDate.get(o.date) ?? []), o]);
   const days = new Map<string, Map<string, DayActual>>();
   const weak: string[] = [];
   for (const date of [...uploaded].sort()) {
     const list = byDate.get(date) ?? [];
-    const credited = list.filter((o) => o.match !== 'none' && o.campaign_id);
+    const credited = list.filter((o) => isMain(o) && o.match !== 'none' && o.campaign_id);
     if (!list.length || credited.length / list.length < MIN_CREDITED_SHARE) { weak.push(date); continue; }
     const m = new Map<string, DayActual>();
     for (const o of credited) {

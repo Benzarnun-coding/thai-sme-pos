@@ -156,6 +156,11 @@ the confident ones must be right ≥ 99% and be ≥ 60% of all notes; first time
 (`note_shadow_ready_at`). Going live is still Benz's switch. Prompts also carry what admins actually charged in the last
 7 days per model, pieces and payment (`priceHints`), since early misses were mostly COD +50 / promo totals.
 
+## Which page a bill came from (Benz 2026-12-23)
+
+The fetch also records main / unknown and who opened the bill (`p365_order_pages`). With the split on, only main-page bills are
+credited to ads, and a bill marked as page two or unknown is never sent to Meta (`notMainPage`). `docs/backoffice.md`, "Two Facebook pages".
+
 ## ⛔ขาดตำบล / ⛔ขาดอำเภอ (Benz 21 Dec, from Max)
 
 A bill whose address has no ตำบล/แขวง or no อำเภอ/เขต is still filled (items, price, the rest of the address), with

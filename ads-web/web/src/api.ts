@@ -344,10 +344,16 @@ export interface CatalogPrice { key: string; tab: string; spu: string; price: nu
 export interface CatalogAlias { alias: string; sku: string; force?: boolean; created_by: string; created_at: string }
 export interface CatalogLabel { key: string; tab: string; spu: string; label: string; updated_by: string; updated_at: string }
 export interface CatalogMeta { version: string; tabs: CatalogTab[]; web: WebSku[]; images: CatalogImage[]; suppliers: CatalogSupplier[]; supplier_sizes: CatalogSizeSupplier[]; prices: CatalogPrice[]; sell_prices: CatalogPrice[]; labels: CatalogLabel[]; aliases: CatalogAlias[]; sheet_configured: boolean }
+export type ShopPage = 'main' | 'second' | 'unknown';
+export interface SplitState { on: boolean; since: string }
+export interface PageBill { order_no: string; date: string; created_at: string; total: number; units: number; items: string; opener: string | null; auto_page: string | null; manual_page: ShopPage | null; manual_by: string | null }
+
 /** /catalog/profit: Page365 orders (with the shop's per-order fee), marketplace money, order-sheet items, Meta spend. */
 export interface ProfitData {
   from: string; to: string;
-  page365: { order_no: string; date: string; total: number; fee: number; items: { sku: string; name: string; qty: number; price: number }[] }[];
+  page365: { order_no: string; date: string; total: number; fee: number; page?: ShopPage; items: { sku: string; name: string; qty: number; price: number }[] }[];
+  /** Two pages in one Page365 shop (worker/pageSplit.ts). On: `spend` = the main account, `spend2` = page two's (null = couldn't be read) */
+  split?: SplitState; spend2?: { date: string; spend: number }[] | null; spend2Error?: string | null;
   marketplace: (MpOrder & { file: string })[];
   sheetItems: { order_no: string; date: string; store: string; sku: string; qty: number }[];
   spend: { date: string; spend: number }[] | null;
@@ -379,8 +385,9 @@ export interface SalesData {
   from: string; to: string;
   bigseller: { date: string; store: string; sku: string; qty: number }[];
   bigsellerOrders: { date: string; store: string; orders: number }[];
-  page365: { date: string; sku: string; name: string; qty: number }[];
-  page365Orders: { date: string; orders: number; units: number; total: number }[];
+  page365: { date: string; sku: string; name: string; qty: number; page?: ShopPage }[];
+  page365Orders: { date: string; orders: number; units: number; total: number; page?: ShopPage }[];
+  split?: SplitState;
   bigsellerDays: string[];
   page365Days: string[];
 }
@@ -436,6 +443,10 @@ export const api = {
   importMaps: () => call<{ maps: ImportMap[] }>('GET', '/api/mp-import-maps'),
   saveImportMap: (signature: string, map: MoneyMap, platform: Platform | 'auto') => call<{ ok: true }>('PUT', '/api/mp-import-map', { signature, map, platform }),
   saveMpOrders: (file: string, orders: MpOrder[]) => call<{ saved: number }>('PUT', '/api/mp-orders', { file, orders }),
+  pageSplit: (from: string, to: string) => call<SplitState & { bills: PageBill[] }>('GET', `/api/page-split?from=${from}&to=${to}`),
+  pageSplitSwitch: (on: boolean) => call<SplitState & { dates: string[] }>('PUT', '/api/page-split', { on }),
+  pageSplitRecredit: (date: string) => call<{ date: string }>('POST', '/api/page-split/recredit', { date }),
+  choosePage: (order_no: string, page: ShopPage | null) => call<{ ok: true }>('PUT', '/api/page-split/bill', { order_no, page }),
   sales: (from: string, to: string) => call<SalesData>('GET', `/api/sales?from=${from}&to=${to}`),
   findOrders: (q: string) => call<{ terms: string[]; rows: FoundOrder[] }>('GET', `/api/purchase/find?q=${encodeURIComponent(q)}`),
   ledger: (days = 60) => call<{ since: string; rows: LedgerRow[] }>('GET', `/api/purchase/ledger?days=${days}`),
@@ -480,7 +491,7 @@ export const api = {
   actualSales: () => call<ActualSales[]>('GET', '/api/actual-sales'),
   saveActualSales: (date: string, v: { orders: number | null; pieces: number | null; revenue: number | null }) => call<{ ok: true }>('PUT', `/api/actual-sales/${date}`, v),
   conversions: (date: string, window: Window) => call<{ date: string; cod_fee: number; campaigns: ConversionCampaign[]; fetched_at: string }>('GET', `/api/conversions?date=${date}&window=${window}`),
-  salesReport: (window: Window) => call<{ window: Window; rows: SalesRow[]; uploaded: string[]; fetched_at: string; warning: string | null }>('GET', `/api/sales-report?window=${window}`),
+  salesReport: (window: Window) => call<{ window: Window; rows: SalesRow[]; uploaded: string[]; main_only?: boolean; fetched_at: string; warning: string | null }>('GET', `/api/sales-report?window=${window}`),
   p365Excluded: () => call<{ bills: P365ExcludedBill[] }>('GET', '/api/p365/excluded'),
   excludeP365: (order_no: string, why: string) => call<{ ok: true }>('POST', '/api/p365/excluded', { order_no, why }),
   unexcludeP365: (order_no: string) => call<{ ok: true; note: string }>('DELETE', `/api/p365/excluded?order_no=${encodeURIComponent(order_no)}`),

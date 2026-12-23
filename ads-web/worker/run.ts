@@ -7,6 +7,7 @@ import type { Decision, Entity, Level, Metrics, RunReport, State, Window } from 
 import { applyMoves, codOf, insertRun, loadCampaignSettings, loadCosts, loadSections, loadSettings, loadStages, loadState, saveState } from './db.ts';
 import { buildGroups, neededWindows, planDecisions, sectionMap, type MoveDecision, type Plan } from './engine.ts';
 import { loadOrders, orderFees } from './p365.ts';
+import { isMain } from './pageSplit.ts';
 import { applyActual } from './actualMetrics.ts';
 import { campaignBreakevens, type BreakevenSource, type CampaignBreakeven } from './breakevens.ts';
 import { isGrokCampaign } from './grokAds.ts';
@@ -251,7 +252,7 @@ export async function planRun(
   const evaluated = entities.filter((e) => groups.some((g) => g.campaignIds.has(e.campaign_id))).length;
   const shop = await shopBreakeven(db, settings, now);
   const breakevens = (breakevenSource ?? settings.guardrails.breakeven_source ?? 'catalog') === 'orders'
-    ? campaignBreakevens(entities.filter((e) => e.level === 'campaign'), sections, sectionOf, await loadOrders(db, breakevenDates(now)).catch(() => []), costs, codOf(settings), settings.order_fees, shop)
+    ? campaignBreakevens(entities.filter((e) => e.level === 'campaign'), sections, sectionOf, (await loadOrders(db, breakevenDates(now)).catch(() => [])).filter(isMain), costs, codOf(settings), settings.order_fees, shop)
     : null;
   const plan = planDecisions(groups, entities, sectionOf, costs, campaignSettings, stages, state, now, codOf(settings), shop, settings.guardrails.max_daily_budget, breakevens ?? undefined);
   plan.notes.unshift(...actualNotes);
@@ -281,7 +282,7 @@ const neededWindowsOf = (calls: (readonly [Level, Window])[], level: Level) => n
  * per-order fees), i.e. 1 ÷ gross margin. Null when fewer than 7 days are uploaded or the margin isn't positive.
  */
 export async function shopBreakeven(db: D1Database, settings: Awaited<ReturnType<typeof loadSettings>>, now: Date): Promise<number | null> {
-  const orders = await loadOrders(db, breakevenDates(now)).catch(() => []);
+  const orders = (await loadOrders(db, breakevenDates(now)).catch(() => [])).filter(isMain);
   if (new Set(orders.map((o) => o.date)).size < 7) return null;
   const revenue = orders.reduce((t, o) => t + o.total, 0);
   const gross = orders.reduce((t, o) => t + o.total - (o.cost ?? 0) - orderFees(o, settings.order_fees), 0);

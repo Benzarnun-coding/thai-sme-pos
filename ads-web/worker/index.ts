@@ -33,6 +33,7 @@ import { friendlyD1Error, friendlyMetaError, insertBudgetChanges, loadMetaData, 
 import { PRIVACY_HTML } from './privacy.ts';
 import { deletionStatusPage, handleDeletionCallback } from './dataDeletion.ts';
 import { parseRange, salesData } from './sales.ts';
+import { choosePage, fillPages, isMain, loadSplit, pageBills, PAGES, recordKnownMain, savePages, secondPageSpend, setSplit, type BillPage, type ShopPage } from './pageSplit.ts';
 import { listImportMaps, profitData, saveImportMap, saveMpOrders, validateMpOrders } from './mpOrders.ts';
 import { opsFacts, opsText } from './opsDigest.ts';
 import { addReturns, decideReturn, listReturns, parseFacebookReturn, scanFacebookReturn, scanReturn, validateReturns } from './stockReturns.ts';
@@ -93,6 +94,8 @@ export interface Env {
   ASSETS?: Fetcher;
   META_ACCESS_TOKEN?: string;
   META_AD_ACCOUNT_ID: string;
+  /** Page two's ad account, spend read only (pageSplit.ts) */
+  META_AD_ACCOUNT_ID_2?: string;
   META_API_VERSION?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
@@ -1053,7 +1056,7 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   if (path === '/api/p365/upload' && method === 'POST') {
     const input = await body();
     // name_hash is only taken from the system's own fetch; a browser sends the profile name (hashed here).
-    const list: UploadedOrder[] = Array.isArray(input?.orders) ? input.orders.map(({ name_hash: _h, ...o }: UploadedOrder) => o) : [];
+    const list: UploadedOrder[] = Array.isArray(input?.orders) ? input.orders.map(({ name_hash: _h, page: _p, opener: _o, ...o }: UploadedOrder & { page?: unknown; opener?: unknown }) => o) : [];
     if (!list.length) throw new BadRequest('ไม่พบออเดอร์ในไฟล์');
     if (list.length > 5000) throw new BadRequest('ไฟล์ใหญ่เกินไป (เกิน 5,000 ออเดอร์)');
     try { return json(await ingestOrders(env, ctx, list, user)); } catch (err: any) { if (err instanceof IngestError) throw new BadRequest(err.message); throw err; }
@@ -1109,6 +1112,42 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
       for (const o of os) c[o.match]++;
       return { date, ...u, credits: c, revenue: os.reduce((n, o) => n + o.total, 0), units: os.reduce((n, o) => n + o.units, 0) };
     }).sort((a, b) => b.date.localeCompare(a.date)) });
+  }
+  // Two Facebook pages in one Page365 shop (pageSplit.ts): switch (owner), bills to sort, a person's choice, reading what is missing.
+  if (path === '/api/page-split' && method === 'GET') {
+    const { from, to } = parseRange(url.searchParams.get('from'), url.searchParams.get('to'));
+    const [split, bills] = await Promise.all([loadSplit(env.DB), pageBills(env.DB, from, to, AUTO_BY)]);
+    return json({ ...split, bills });
+  }
+  if (path === '/api/page-split' && method === 'PUT') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    const on = (await body())?.on === true;
+    if (on) await recordKnownMain(env.DB, AUTO_BY);
+    const split = await setSplit(env.DB, on);
+    await audit(env.DB, user, 'page.split', on ? 'on' : 'off', {});
+    // The days to credit again (POST /api/page-split/recredit, one at a time: crediting is heavy on the free plan's CPU).
+    const { results } = await env.DB.prepare('SELECT date FROM p365_uploads WHERE date >= ? ORDER BY date').bind(split.since).all<{ date: string }>();
+    return json({ ...split, dates: results.map((r) => r.date) });
+  }
+  if (path === '/api/page-split/recredit' && method === 'POST') {
+    const date = String((await body())?.date ?? '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new BadRequest('วันที่ไม่ถูกต้อง');
+    const credits = await refreshP365Day(env, date);
+    await audit(env.DB, user, 'p365.recredit', date, credits);
+    return json({ date, credits });
+  }
+  if (path === '/api/page-split/fill' && method === 'POST') return json(await fillStep(env));
+  if (path === '/api/page-split/bill' && method === 'PUT') {
+    const input = await body();
+    const no = String(input?.order_no ?? '').replace(/^#/, '').trim();
+    const page = input?.page === null ? null : (String(input?.page) as ShopPage);
+    if (!/^\d{1,12}$/.test(no)) throw new BadRequest('ใส่เลขบิล Page365 (ตัวเลข)');
+    if (page !== null && !PAGES.includes(page)) throw new BadRequest('เลือกเพจหลัก เพจสอง หรือไม่ทราบเพจ');
+    const o = await choosePage(env.DB, no, page, user);
+    if (!o) throw new BadRequest(`ไม่พบบิล #${no} ในยอดขายที่ดึงมา`);
+    if ((await loadSplit(env.DB)).on) await refreshP365Day(env, o.date);
+    await audit(env.DB, user, 'page.choose', no, { page, date: o.date, total: o.total });
+    return json({ ok: true, bill: o });
   }
   // Bills not counted as sales (p365.ts EXCLUDED_KEY): list, mark one (removed from the day at once), or count it again.
   if (path === '/api/p365/excluded' && method === 'GET') return json({ bills: (await loadExcluded(env.DB)).reverse() });
@@ -2057,7 +2096,7 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   if (method === 'GET' && path === '/api/profit') {
     const { from, to } = parseRange(url.searchParams.get('from'), url.searchParams.get('to'));
     const settings = await loadSettings(env.DB);
-    return json(await profitData(env.DB, from, to, settings.order_fees, () => dailySpend(env, from, to)));
+    return json(await profitData(env.DB, from, to, settings.order_fees, () => dailySpend(env, from, to), (a, b) => secondPageSpend(env, a, b)));
   }
   if (path === '/api/ops-digest' && (method === 'GET' || method === 'POST')) {
     const d = url.searchParams.get('date');
@@ -2295,7 +2334,7 @@ async function overview(env: Env, window: Window, fresh: boolean) {
     // Order-by-order costing from stored hourly purchases (today's come live).
     txContext(env, data, window),
     loadUploads(env.DB, actualDates),
-    loadOrders(env.DB, actualDates),
+    loadOrders(env.DB, actualDates).then((os) => os.filter(isMain)),
     loadAdjustments(env.DB, windowDates(window)),
   ]);
   // Known-wrong purchases (meta_adjustments) come off the viewed window's Meta figures before anything is shown.
@@ -2557,7 +2596,7 @@ async function salesReport(env: Env, window: Window) {
   const uploadedDates = [...uploads.keys()];
   const actual = new Map<string, ReturnType<typeof actualByCampaign>>();
   if (uploadedDates.length) {
-    const all = await loadOrders(env.DB, uploadedDates);
+    const all = (await loadOrders(env.DB, uploadedDates)).filter(isMain);
     for (const d of uploadedDates) actual.set(d, actualByCampaign(all.filter((o) => o.date === d), settings.order_fees));
   }
   const covered = new Set<string>();
@@ -2592,7 +2631,7 @@ async function salesReport(env: Env, window: Window) {
     }
   }
   rows.sort((a, b) => b.date.localeCompare(a.date) || b.revenue - a.revenue);
-  return { window, rows, uploaded: uploadedDates, fetched_at: data.fetchedAt(), warning: data.warning() };
+  return { window, rows, uploaded: uploadedDates, main_only: (await loadSplit(env.DB)).on, fetched_at: data.fetchedAt(), warning: data.warning() };
 }
 
 /**
@@ -2961,7 +3000,7 @@ async function loadGoal(env: Env, wanted: string | null = null): Promise<GoalSta
   const { month, daysInMonth, dates } = monthDates(last);
   const last7 = Array.from({ length: 7 }, (_, i) => new Date(Date.parse(last) - i * 86400_000).toISOString().slice(0, 10));
   const all = [...new Set([...dates, ...last7])].sort();
-  const [settings, uploads, orders] = await Promise.all([loadSettings(env.DB), loadUploads(env.DB, all), loadOrders(env.DB, all)]);
+  const [settings, uploads, orders] = await Promise.all([loadSettings(env.DB), loadUploads(env.DB, all), loadOrders(env.DB, all).then((os) => os.filter(isMain))]);
   // Spend per day from one Meta call over the whole span (cached; at most 31 days).
   const rows = uploads.size ? await (await metaData(env)).data.dailyAll(`range:${all[0]}:${last}` as Window) : [];
   const spend = new Map<string, number>();
@@ -2986,7 +3025,7 @@ function goalText(g: GoalStatus): string {
 /** Product families from the last 14 days of real orders, with last-7-day spend and real revenue per campaign. */
 async function buildPostIdeas(env: Env) {
   const days14 = Array.from({ length: 14 }, (_, i) => bkkDate(i + 1)), days7 = days14.slice(0, 7);
-  const [settings, orders, { data }] = await Promise.all([loadSettings(env.DB), loadOrders(env.DB, days14), metaData(env)]);
+  const [settings, orders, { data }] = await Promise.all([loadSettings(env.DB), loadOrders(env.DB, days14).then((os) => os.filter(isMain)), metaData(env)]);
   const ins = await data.insights('campaign', 'last_7d');
   const campaigns = data.entities.filter((e) => e.level === 'campaign').map((e) => ({ id: e.id, name: e.name, spend: ins.get(e.id)?.spend ?? 0 })).filter((c) => c.spend > 0);
   const uploaded = new Set(orders.map((o) => o.date)).size;
@@ -3071,14 +3110,16 @@ const thaiDay = (date: string) => new Date(`${date}T00:00:00+07:00`).toLocaleDat
 /** 10:00: yesterday's file still missing → tag the uploaders with buttons (bot), else a plain webhook note. */
 class IngestError extends Error {}
 
-/** After a bill leaves a day: credits, the day's real totals and the upload count from what is left. */
+/** After a bill leaves a day or changes page: credits, the day's real totals (main page only while pages are split) and the upload count. */
 async function refreshP365Day(env: Env, date: string) {
-  await recreditDates(env.DB, [date]);
-  const os = await loadOrders(env.DB, [date]);
+  const credits = await recreditDates(env.DB, [date]);
+  const all = await loadOrders(env.DB, [date]);
+  const os = all.filter(isMain);
   await env.DB.batch([
     env.DB.prepare('UPDATE actual_sales SET orders = ?, pieces = ?, revenue = ? WHERE date = ?').bind(os.length, os.reduce((n, o) => n + o.units, 0), os.reduce((n, o) => n + o.total, 0), date),
-    env.DB.prepare('UPDATE p365_uploads SET orders = ? WHERE date = ?').bind(os.length, date),
+    env.DB.prepare('UPDATE p365_uploads SET orders = ? WHERE date = ?').bind(all.length, date),
   ]);
+  return credits[date] ?? null;
 }
 
 /**
@@ -3116,12 +3157,17 @@ async function ingestOrders(env: Env, ctx: ExecutionContext, list: UploadedOrder
       .bind(AUTO_BY, JSON.stringify(dates)).run();
   }
   await saveOrders(env.DB, orders, by);
+  // Which page each bill came from, as Page365 showed it (only the system's own fetch knows; a person's choice stays).
+  const dateOf = new Map(orders.map((o) => [o.order_no, o.date]));
+  await savePages(env.DB, (list as (UploadedOrder & Partial<BillPage>)[]).filter((o) => o.page && dateOf.has(String(o.order_no)))
+    .map((o) => ({ order_no: String(o.order_no), date: dateOf.get(String(o.order_no))!, page: o.page!, opener: o.opener ?? null })));
+  const otherPage = new Set((await loadOrders(env.DB, dates)).filter((o) => !isMain(o)).map((o) => o.order_no));
   const credits = await recreditDates(env.DB, dates);
   // The day's real totals, so the actual-vs-Meta comparison fills itself in.
   const now = new Date().toISOString();
   const note = by === AUTO_BY ? 'ดึงจาก Page365 เอง' : 'จากไฟล์ Page365';
   await env.DB.batch(dates.map((d) => {
-    const os = orders.filter((o) => o.date === d);
+    const os = orders.filter((o) => o.date === d && !otherPage.has(o.order_no));
     return env.DB.prepare(`INSERT INTO actual_sales (date, orders, pieces, revenue, note, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(date) DO UPDATE SET orders = excluded.orders, pieces = excluded.pieces, revenue = excluded.revenue, note = excluded.note, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
       .bind(d, os.length, os.reduce((n, o) => n + o.units, 0), os.reduce((n, o) => n + o.total, 0), note, by, now);
@@ -3191,9 +3237,9 @@ async function morningFetch(env: Env, ctx: ExecutionContext): Promise<boolean> {
   if (!(await fetchOn(env.DB))) return false;
   const date = bkkDate(1);
   let job = await loadJob(env.DB, LIVE_KEY);
-  if (manualFileFor(await uploadedBy(env.DB, date))) return false;
-  const act = fetchAction(job, date, new Date());
-  if (act === 'skip') return false;
+  const act = manualFileFor(await uploadedBy(env.DB, date)) ? 'skip' : fetchAction(job, date, new Date());
+  // Nothing to fetch: bills in the books without a page yet (a day uploaded as a file) are read instead, a step per tick.
+  if (act === 'skip') return (await loadSplit(env.DB)).on ? fillStep(env).then((r) => r.read + r.left > 0, (err) => { console.error('page fill', err); return false; }) : false;
   // 'retry': the last attempt wasn't saved or got stuck — the system reads the day again by itself (p365Fetch.fetchAction).
   if (act === 'new' || act === 'retry' || !job) job = { ...newJob(date, false), tries: act === 'retry' ? (job?.tries ?? 1) + 1 : 1 };
   job.error = null;
@@ -3201,6 +3247,13 @@ async function morningFetch(env: Env, ctx: ExecutionContext): Promise<boolean> {
   await saveJob(env.DB, LIVE_KEY, job);
   if (job.error) console.error('p365 fetch', job.error);
   return true;
+}
+
+/** One step of reading which page stored bills came from (pageSplit.ts fillPages); the days it touched are credited again. */
+async function fillStep(env: Env) {
+  const r = await fillPages(env.DB, (path) => p365Call(env, path), AUTO_BY);
+  if ((await loadSplit(env.DB)).on) for (const d of r.dates) await refreshP365Day(env, d);
+  return r;
 }
 
 /** One step of the PK hold at the bill (stockPush.ts): Page365 reads through p365fill `call`. */
@@ -3220,7 +3273,8 @@ async function uploadReminder(env: Env): Promise<void> {
 async function salesDigest(env: Env, date: string, remindIfMissing = false): Promise<void> {
   if (!env.DISCORD_WEBHOOK_URL) return;
   const thai = new Date(`${date}T00:00:00+07:00`).toLocaleDateString('th-TH', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Bangkok' });
-  const [uploads, orders, settings] = await Promise.all([loadUploads(env.DB, [date]), loadOrders(env.DB, [date]), loadSettings(env.DB)]);
+  const [uploads, all, settings] = await Promise.all([loadUploads(env.DB, [date]), loadOrders(env.DB, [date]), loadSettings(env.DB)]);
+  const orders = all.filter(isMain);
   if (!uploads.has(date)) {
     if (remindIfMissing) await pushDiscord(`📂 **${thai}** ยังไม่มีไฟล์ Page365 — เคน export ของเมื่อวานแล้วอัปโหลดที่หน้ายอดขายรายวันด้วยครับ`, env.DISCORD_WEBHOOK_URL);
     return;
@@ -3244,6 +3298,9 @@ async function salesDigest(env: Env, date: string, remindIfMissing = false): Pro
     ...(ads === null ? [`⚠️ ยังไม่หักค่าแอด — ดึงค่าแอดของวันนี้จาก Meta ไม่ได้${adsError ? ` (${adsError.slice(0, 120)})` : ' (Meta ยังไม่มีตัวเลขวันนั้น)'} · ดูกำไรสุทธิที่หน้ายอดขายรายวันแทนค่ะ`] : []),
     `ไม่ใช่แอด ${organic.length} ออเดอร์ ${b(n((o) => (o.match === 'none' ? o.total : 0)))} (${orders.length ? Math.round((organic.length / orders.length) * 100) : 0}%) · จับคู่แอดได้ ${orders.length - organic.length}/${orders.length}`,
   ];
+  // The numbers above are the main page's; the others are named so nobody thinks they went missing.
+  const pageLine = (['second', 'unknown'] as const).map((p) => all.filter((o) => o.page === p)).map((os, i) => os.length ? `${i ? 'ไม่ทราบเพจ' : 'เพจสอง'} ${os.length} บิล ${b(os.reduce((t, o) => t + o.total, 0))}` : '').filter(Boolean).join(' · ');
+  if (pageLine) lines.push(`📄 ข้างบนนับเฉพาะเพจหลัก · ${pageLine} · เลือกเพจได้ที่หน้ายอดขาย (/catalog/sales)`);
   const repeat = await loadRepeat(env.DB, date).catch((err) => { console.error('repeat buyers', err); return null; });
   if (repeat) lines.push(repeatLine(repeat));
   // Bills the system kept out of this day by itself (duplicates, impossible prices), so someone checks them in Page365.

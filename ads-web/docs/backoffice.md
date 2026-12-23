@@ -167,6 +167,23 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
   products add up to channels. Cost = catalog ทุน (the same raw cost as Page365's, kept equal on upload) + the one set of `order_fees`, as on every page.
 - No real TikTok/Shopee export has been tried yet: check the guessed columns on the first upload.
 
+## Two Facebook pages in one Page365 shop (Benz 2026-12-23; `worker/pageSplit.ts`, migration 0086)
+
+- Main page = ad account PkJeans; page two (Stm Shop) = PKjeans2 (`META_AD_ACCOUNT_ID_2`). Both open bills in the same Page365 shop.
+- A bill is **main** when Page365 has a Messenger customer on it (`customer_fbid`; only the main page is connected),
+  **second** only when a person says so, otherwise **unknown**. An empty `name_hash`, or who opened the bill, proves nothing.
+- Stored in `p365_order_pages`, apart from `p365_orders`: a re-fetch or a new file never touches `manual_page`. Key = number + day.
+- Switch: `meta_capi` `page_split`, owner only, button at the bottom of `/catalog/sales`; ships off (off = every bill is main,
+  as before). Counts from 15 Dec 2026. Turning it either way credits every day since then again.
+- On: only main bills are credited to ads and feed the rules, break-evens, goal, overview, post ideas and Meta purchases.
+  An unknown bill lowers a day's credited share (the rules' 80% check); page two's bills don't.
+- Page two's spend: `secondPageSpend`, one GET at account level, daily rows checked against the total; unreadable =
+  red warning and `null`, never 0. That account is never written to (a test holds this).
+- `/catalog/profit` and `/catalog/sales`: เพจหลัก / เพจสอง / รวม (marketplaces only under รวม) and the unknown count.
+- Days uploaded as a file: `fillPages` reads each bill's page from Page365, a step per morning tick (or `POST /api/page-split/fill`).
+- Known gap (23 Dec): bills still empty at the 08:00 fetch and filled in later never come in: 104 paid bills, ฿59,362 for
+  15–22 Dec, 42 of them without a Messenger customer, so page two's sales read too low until that is fixed.
+
 ## Stock `/catalog/stock` (Benz 2026-10-15; replaces the "Stock BB" sheet)
 
 - Idea #45 (Moss, พี่เปีย / GoSell / PK grids): 🗑 at the end of a row takes the code off that place's list (`stock_locs`; moves stay, adding it again restores the balance); "+ เพิ่มรหัสสินค้า" adds a code with its sizes from the catalog's PK tab (`POST/DELETE /api/stock/items`); 30 codes per page; size header + code column pinned while scrolling.

@@ -11,7 +11,9 @@
 // test — sent with Meta's test_event_code (shows in Events Manager → Test events, not counted); live — counted,
 // only orders created after live_from (earlier ones were tagged by hand).
 
+import { bkkDate } from './conversionStore.ts';
 import { call, type P365Env } from './p365fill.ts';
+import { effectivePage, loadSplit } from './pageSplit.ts';
 
 export interface CapiEnv extends P365Env { DB: D1Database; META_ACCESS_TOKEN?: string; META_API_VERSION?: string }
 export type CapiMode = 'off' | 'test' | 'live';
@@ -89,6 +91,16 @@ export function purchaseEvent(o: DetailOrder, pageId: string): PurchaseEvent {
   };
 }
 
+/** Meta only hears about the main page's sales: a bill a person marked as page two's or as unknown is never sent. */
+export async function notMainPage(db: D1Database, no: number, createdAt: string): Promise<boolean> {
+  const split = await loadSplit(db);
+  if (!split.on) return false;
+  const date = bkkDate(0, Date.parse(createdAt));
+  const row = await db.prepare('SELECT manual_page FROM p365_order_pages WHERE order_no = ? AND date = ?').bind(String(no), date).first<{ manual_page: string | null }>();
+  // Senders only reach this with a chat customer on the bill, which is the main page's unless someone said otherwise.
+  return effectivePage(split, date, { auto_page: 'main', manual_page: row?.manual_page }) !== 'main';
+}
+
 export interface SyncResult { mode: CapiMode; dry: boolean; checked: number; meta?: unknown; sent: { no: number; value: number; cod: boolean; stage: string }[]; skipped: { no: number; why: string }[]; error: string | null }
 
 /**
@@ -137,6 +149,7 @@ export async function syncPurchases(env: CapiEnv, opts: { dry?: boolean } = {}):
       rows.push({ order_id: d.id, order_no: d.no, psid: null, value: d.total, cod: d.cod ? 1 : 0, stage: d.stage, event_time: d.created_at, status: 'skipped', detail: 'no psid' });
       continue;
     }
+    if (await notMainPage(env.DB, d.no, d.created_at)) { res.skipped.push({ no: d.no, why: 'ไม่ใช่บิลเพจหลัก' }); continue; }
     events.push(purchaseEvent(d, PAGE_ID(env)));
     res.sent.push({ no: d.no, value: Number(d.total), cod: d.cod, stage: d.stage });
     rows.push({ order_id: d.id, order_no: d.no, psid: d.customer_fbid, value: d.total, cod: d.cod ? 1 : 0, stage: d.stage, event_time: d.created_at, status: cfg.mode === 'live' ? 'sent' : 'test', detail: null });
@@ -203,6 +216,7 @@ export async function sendOne(env: CapiEnv, no: number): Promise<{ order_no: num
   if (!counts(d)) throw new Error(`บิล #${no} ยังไม่นับเป็นยอดขาย (สถานะ ${d.stage}${d.cod ? '' : ', โอนยังไม่ได้เงิน'})`);
   if (!d.customer_fbid) throw new Error(`บิล #${no} ไม่ได้มาจากแชท Messenger`);
   if (!(Number(d.total) > 0)) throw new Error(`บิล #${no} ยอด 0`);
+  if (await notMainPage(env.DB, d.no, d.created_at)) throw new Error(`บิล #${no} ไม่ใช่บิลเพจหลัก`);
   const sent = await env.DB.prepare("SELECT status FROM meta_purchases WHERE order_id = ? AND status IN ('sent', 'test')").bind(d.id).first();
   if (sent) throw new Error(`บิล #${no} ส่งไปแล้ว`);
   const r = await fetch(`https://graph.facebook.com/${env.META_API_VERSION ?? 'v21.0'}/${cfg.dataset_id}/events?access_token=${encodeURIComponent(env.META_ACCESS_TOKEN)}`, {

@@ -9,6 +9,8 @@ import { makeLookup, thaiShortDate } from './purchase.ts';
 import { byDay, byProduct, byStore, byWarehouse, CHANNELS, costOf, saleRows, sortedSizes, type Channel, type DayTotal } from './sales.ts';
 import { Icon, useUi } from './ui.tsx';
 import { useCatalog } from './useCatalog.ts';
+import { PageBills, PageTabs } from './PageSplit.tsx';
+import { salesView, unknownOf, type PageView } from './pageView.ts';
 import { HomeLogo, SiteNav } from './SiteNav.tsx';
 
 const COLORS: Record<Channel, string> = { TikTok: '#0fb5a6', Shopee: '#ee4d2d', Facebook: '#1877f2', Lazada: '#7a4fd6', 'อื่นๆ': '#98a1b2' };
@@ -27,11 +29,16 @@ function readPreset(): number {
 export function UnitsApp() {
   useEffect(() => { document.title = 'ยอดขาย'; }, []);
   const { toast } = useUi();
-  const { meta, rows, supplierMap, priceMap, labelMap, imageMap, aliasMap, aliasForce } = useCatalog();
+  const { meta, rows, role, supplierMap, priceMap, labelMap, imageMap, aliasMap, aliasForce } = useCatalog();
   const [preset, setPreset] = useState<number | null>(readPreset);
   const [to, setTo] = useState(todayBkk());
   const [from, setFrom] = useState(minus(todayBkk(), readPreset() - 1));
-  const [data, setData] = useState<SalesData | null>(null);
+  const [raw, setRaw] = useState<SalesData | null>(null);
+  const [view, setView] = useState<PageView>('all');
+  const [reload, setReload] = useState(0);
+  const data = useMemo(() => (raw ? salesView(raw, view) : null), [raw, view]);
+  const split = raw?.split?.on ? raw.split : null;
+  const unknown = raw && split ? unknownOf(raw) : null;
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<'stores' | 'products' | 'warehouses'>('stores');
   const [channel, setChannel] = useState<Channel | null>(null);
@@ -43,9 +50,9 @@ export function UnitsApp() {
   useEffect(() => {
     let cancelled = false;
     setBusy(true);
-    api.sales(from, to).then((d) => { if (!cancelled) setData(d); }).catch((e) => toast(e.message, 'bad')).finally(() => { if (!cancelled) setBusy(false); });
+    api.sales(from, to).then((d) => { if (!cancelled) setRaw(d); }).catch((e) => toast(e.message, 'bad')).finally(() => { if (!cancelled) setBusy(false); });
     return () => { cancelled = true; };
-  }, [from, to]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [from, to, reload]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pick = (days: number) => { setPreset(days); setTo(todayBkk()); setFrom(minus(todayBkk(), days - 1)); };
 
@@ -94,12 +101,14 @@ export function UnitsApp() {
         </div>
         <label>ตั้งแต่<input type="date" value={from} max={to} onChange={(e) => { setPreset(null); setFrom(e.target.value); }} /></label>
         <label>ถึง<input type="date" value={to} min={from} max={todayBkk()} onChange={(e) => { setPreset(null); setTo(e.target.value); }} /></label>
+        {split && <PageTabs view={view} onChange={(v) => { setView(v); setChannel(null); }} />}
         {busy && <span className="muted small">กำลังโหลด…</span>}
+        {split && <span className="small">{unknown!.bills ? <a href="#page-bills">ไม่ทราบเพจ {num(unknown!.bills)} บิล ฿{num(unknown!.total)}</a> : 'ทราบเพจครบทุกบิล'}<span className="muted"> · แยกเพจตั้งแต่ {thaiShortDate(split.since)}{view === 'all' ? '' : ' · TikTok/Shopee ดูที่ รวม'}</span></span>}
       </section>
 
       <div className="kpis units-kpis">
         <div className="kpi"><span>ขายได้</span><b>{num(total)} ตัว</b><small>{channel ? `เฉพาะ ${channel}` : `${num(counted)} จาก ${num(days.length)} วันที่มีข้อมูล`}</small></div>
-        <div className="kpi"><span>ออเดอร์</span><b>{num(orders)}</b><small>ทุกช่องทาง</small></div>
+        <div className="kpi"><span>ออเดอร์</span><b>{num(orders)}</b><small>{view === 'all' ? 'ทุกช่องทาง' : 'เฉพาะบิลของเพจนี้'}</small></div>
         <div className="kpi"><span>เฉลี่ยต่อวัน</span><b>{counted ? num(total / counted, 1) : '—'} ตัว</b><small>เฉพาะวันที่มีข้อมูล</small></div>
         <div className="kpi">
           <span>ยอดขาย (บาท)</span>
@@ -240,6 +249,8 @@ export function UnitsApp() {
           {!shown.length && !busy && <p className="muted small" style={{ padding: '12px 18px' }}>ยังไม่มีข้อมูลในช่วงนี้ · Bigseller: อัปโหลดไฟล์ในหน้าสั่งของแล้วดาวน์โหลด/พิมพ์ (ระบบบันทึกรอบ) · Page365: อัปโหลดในหน้ายอดขายของแดชบอร์ด</p>}
         </div>
       </section>
+
+      <PageBills from={from} to={to} owner={role === 'owner'} canEdit={role === 'owner' || role === 'admin'} onChanged={() => setReload((n) => n + 1)} />
     </div>
   );
 }

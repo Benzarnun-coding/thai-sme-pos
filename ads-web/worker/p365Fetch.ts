@@ -20,6 +20,7 @@
 //                                  slips are skipped by normaliseOrders as before
 
 import type { StoredOrder, UploadedOrder } from './p365.ts';
+import { pageOfBill } from './pageSplit.ts';
 
 export const AUTO_BY = 'auto:page365';
 export const SWITCH_KEY = 'p365_fetch';
@@ -46,10 +47,11 @@ export interface DetailOrder {
   id: number; no: number; stage: string; created_at: string; cod?: boolean | null; customer_fbid?: string | null;
   total: number | string; subtotal?: number | string | null; discount?: number | string | null; shipping_cost?: number | string | null;
   paid_at?: string | null;
+  user?: { name?: string | null } | null;
   items?: { name: string; price: number | string; quantity: number; variant?: { id: number; code: string | null; product_id: number; cost?: number | string | null } | null }[];
 }
-/** One fetched bill as the export would have had it; psid only until the name hash is found, then dropped. */
-export interface FetchedOrder extends UploadedOrder { psid?: string | null; name_hash?: string | null; variants?: { id: number; product_id: number; qty: number; cost: number | null }[] }
+/** One fetched bill as the export would have had it; psid only until the name hash is found, then dropped. page / opener: pageSplit.ts. */
+export interface FetchedOrder extends UploadedOrder { page?: 'main' | 'unknown'; opener?: string | null; psid?: string | null; name_hash?: string | null; variants?: { id: number; product_id: number; qty: number; cost: number | null }[] }
 
 export interface FetchJob {
   /** which attempt of the day this is (1 = the first); see `fetchAction` */
@@ -105,6 +107,8 @@ export function toUploaded(d: DetailOrder): FetchedOrder {
     paid_at: d.paid_at ?? null,
     item_detail: detail || null,
     psid: d.customer_fbid ?? null,
+    page: pageOfBill(d),
+    opener: d.user?.name?.trim() || '-',
     variants: items.filter((it) => it.variant).map((it) => ({ id: it.variant!.id, product_id: it.variant!.product_id, qty: it.quantity, cost: num(it.variant!.cost) })),
   };
 }

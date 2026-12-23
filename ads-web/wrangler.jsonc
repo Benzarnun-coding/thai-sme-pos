@@ -25,6 +25,8 @@
   "triggers": { "crons": ["*/10 1-6 * * *", "0 13 * * *", "30 0 * * *", "0 3 * * *", "15 */3 * * *", "15 * * * *", "45 * * * *"] },
   "vars": {
     "META_AD_ACCOUNT_ID": "act_2149666808519411",
+    // Page two's ad account (PKjeans2): its spend is read by worker/pageSplit.ts, nothing is ever changed there.
+    "META_AD_ACCOUNT_ID_2": "act_822911542923398",
     "META_API_VERSION": "v21.0",
     "META_APP_ID": "1410718820800711",
     // Discord bot (buttons for approvals): fill both after creating the app; DISCORD_BOT_TOKEN is a secret.

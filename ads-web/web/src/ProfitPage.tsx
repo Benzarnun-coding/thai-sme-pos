@@ -12,6 +12,8 @@ import {
   defaultExcluded, EMPTY_MAP, guessMap, headerSignature, parseMoney, PLATFORMS, tableFromGrid,
   type MoneyMap, type Platform,
 } from './money.ts';
+import { PageTabs } from './PageSplit.tsx';
+import { PAGE_LABEL, profitView, type PageView } from './pageView.ts';
 import { profit, type ChannelProfit } from './profit.ts';
 import { makeLookup, thaiShortDate } from './purchase.ts';
 import { HomeLogo, SiteNav } from './SiteNav.tsx';
@@ -34,7 +36,8 @@ export function ProfitApp() {
   const [preset, setPreset] = useState<number | null>(7);
   const [to, setTo] = useState(minus(todayBkk(), 1));
   const [from, setFrom] = useState(minus(todayBkk(), 7));
-  const [data, setData] = useState<ProfitData | null>(null);
+  const [raw, setRaw] = useState<ProfitData | null>(null);
+  const [view, setView] = useState<PageView>('all');
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
   const [sort, setSort] = useState<'profit' | 'pieces' | 'margin'>('profit');
@@ -42,13 +45,17 @@ export function ProfitApp() {
   useEffect(() => {
     let cancelled = false;
     setBusy(true);
-    api.profit(from, to).then((d) => { if (!cancelled) setData(d); }).catch((e) => toast(e.message, 'bad')).finally(() => !cancelled && setBusy(false));
+    api.profit(from, to).then((d) => { if (!cancelled) setRaw(d); }).catch((e) => toast(e.message, 'bad')).finally(() => !cancelled && setBusy(false));
     return () => { cancelled = true; };
   }, [from, to, reload]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pick = (days: number) => { setPreset(days); setTo(minus(todayBkk(), 1)); setFrom(minus(todayBkk(), days)); };
   const allRows = useMemo<CatalogRow[]>(() => [...rows, ...(meta?.web ?? []).map((w) => webToRow(w, 0))], [rows, meta?.web]);
   const lookup = useMemo(() => makeLookup(allRows, supplierMap, priceMap, labelMap, aliasMap, aliasForce), [allRows, supplierMap, priceMap, labelMap, aliasMap, aliasForce]);
+  const split = raw?.split?.on ? raw.split : null;
+  const shown = useMemo(() => (raw ? profitView(raw, view) : null), [raw, view]);
+  const data = shown?.data ?? null;
+  const missing = shown?.missing ?? [];
   const result = useMemo(() => (data && !loading ? profit(data, lookup, sellMap) : null), [data, lookup, sellMap, loading]);
   const products = useMemo(() => {
     const list = [...(result?.products ?? [])];
@@ -56,6 +63,12 @@ export function ProfitApp() {
     if (sort === 'margin') list.sort((a, b) => (a.revenue ? a.profit / a.revenue : 0) - (b.revenue ? b.profit / b.revenue : 0));
     return list;
   }, [result, sort]);
+  // Under "รวม", Facebook is also shown page by page.
+  const byPage = useMemo(() => (raw && split && view === 'all' && !loading ? (['main', 'second', 'unknown'] as const).map((p) => {
+    const v = profitView(raw, p);
+    return { p, v, c: profit({ ...v.data, marketplace: [], sheetItems: [] }, lookup, sellMap).channels.find((c) => c.channel === 'Facebook') };
+  }).filter((x) => x.c || x.v.missing.length) : []), [raw, split, view, lookup, sellMap, loading]);
+  const unknown = split ? raw!.page365.filter((o) => o.page === 'unknown') : [];
   const days = data ? Math.round((Date.parse(data.to) - Date.parse(data.from)) / 86400_000) + 1 : 0;
   const t = result?.total;
 
@@ -78,8 +91,12 @@ export function ProfitApp() {
         </div>
         <label>ตั้งแต่<input type="date" value={from} max={to} onChange={(e) => { setPreset(null); setFrom(e.target.value); }} /></label>
         <label>ถึง<input type="date" value={to} min={from} max={todayBkk()} onChange={(e) => { setPreset(null); setTo(e.target.value); }} /></label>
+        {split && <PageTabs view={view} onChange={setView} />}
         {(busy || loading) && <span className="muted small">กำลังโหลด…</span>}
+        {split && <span className="small">{unknown.length ? <a href="/catalog/sales#page-bills">ไม่ทราบเพจ {num(unknown.length)} บิล {baht(unknown.reduce((s, o) => s + o.total, 0))}</a> : 'ทราบเพจครบทุกบิล'}<span className="muted"> · แยกเพจตั้งแต่ {thaiShortDate(split.since)}{view === 'all' ? '' : ' · TikTok/Shopee ดูที่ รวม'}</span></span>}
       </section>
+
+      {missing.length > 0 && <div className="error">อ่านค่าแอด{missing.map((m) => `${PAGE_LABEL[m.page]}ไม่ได้${m.error ? ` (${m.error})` : ''}`).join(' · ')} กำไรด้านล่างยังไม่ได้หักค่าแอดส่วนนี้</div>}
 
       {canEdit && <MoneyUpload onSaved={() => setReload((n) => n + 1)} files={data?.mpFiles ?? []} />}
 
@@ -87,8 +104,8 @@ export function ProfitApp() {
         <div className="kpis units-kpis">
           <div className="kpi"><span>ยอดขาย</span><b>{baht(t.revenue)}</b><small>{num(t.orders)} ออเดอร์ · {num(t.pieces)} ตัว · {days} วัน</small></div>
           <div className="kpi"><span>ทุนสินค้า</span><b>{baht(t.cost)}</b><small>{pct(t.cost, t.revenue)} ของยอดขาย{t.unpriced ? ` · ไม่มีทุน ${num(t.unpriced)} ตัว` : ''}</small></div>
-          <div className="kpi"><span>ค่าธรรมเนียม + แอด</span><b>{baht(t.fees + t.ads)}</b><small>ค่าธรรมเนียม {baht(t.fees)} · แอด FB {data.spend ? `${baht(t.ads)} (${data.page365Days.length} วันที่มีไฟล์ Page365)` : 'ดึงไม่ได้'}</small></div>
-          <div className="kpi"><span>กำไร</span><b className={t.profit >= 0 ? 'good' : 'bad'}>{baht(t.profit)}</b><small>{pct(t.profit, t.revenue)} ของยอดขาย · ยังไม่หักค่าใช้จ่ายคงที่</small></div>
+          <div className="kpi"><span>ค่าธรรมเนียม + แอด</span><b>{baht(t.fees + t.ads)}</b><small>ค่าธรรมเนียม {baht(t.fees)} · แอด FB {data.spend ? `${baht(t.ads)} (${data.page365Days.length} วันที่มีไฟล์ Page365)` : 'ดึงไม่ได้'}{data.spend && missing.length ? ` · ${PAGE_LABEL[missing[0].page]}ดึงไม่ได้` : ''}</small></div>
+          <div className="kpi"><span>กำไร</span><b className={t.profit >= 0 ? 'good' : 'bad'}>{baht(t.profit)}</b><small>{pct(t.profit, t.revenue)} ของยอดขาย · {missing.length ? `ยังไม่หักค่าแอด${missing.map((m) => PAGE_LABEL[m.page]).join('และ')}` : 'ยังไม่หักค่าใช้จ่ายคงที่'}</small></div>
         </div>
       )}
 
@@ -102,7 +119,10 @@ export function ProfitApp() {
             <table className="data-table">
               <thead><tr><th>ช่องทาง</th><th className="num">ออเดอร์</th><th className="num">ตัว</th><th className="num">ยอดขาย</th><th className="num">ค่าธรรมเนียม</th><th className="num">ทุน</th><th className="num">แอด</th><th className="num">กำไร</th><th className="num">%</th><th>หมายเหตุ</th></tr></thead>
               <tbody>
-                {result.channels.map((c) => <ChannelRow key={c.channel} c={c} data={data} />)}
+                {result.channels.flatMap((c) => [
+                  <ChannelRow key={c.channel} c={c} data={data} />,
+                  ...(c.channel === 'Facebook' ? byPage.map(({ p, v, c: x }) => <ChannelRow key={p} label={PAGE_LABEL[p]} c={x ?? { ...c, orders: 0, pieces: 0, revenue: 0, fees: 0, cost: 0, ads: 0, profit: 0, unpriced: 0 }} data={v.data} noAds={p === 'unknown'} />) : []),
+                ])}
                 {!result.channels.length && <tr><td colSpan={10} className="muted">ยังไม่มีข้อมูลในช่วงนี้</td></tr>}
               </tbody>
             </table>
@@ -147,7 +167,7 @@ export function ProfitApp() {
       <section className="card small muted profit-notes">
         <p><b>ที่มาของตัวเลข</b></p>
         <ul>
-          <li>Facebook: ออเดอร์จากไฟล์ Page365 ที่อัปโหลดทุกเช้า · ค่าธรรมเนียมตามที่ตกลงไว้ (COD 1%, เสีย 1%, ค่าส่ง 15, VAT 7%, ถุง 1) · แอด = ค่าแอดทั้งบัญชีจาก Meta</li>
+          <li>Facebook: ออเดอร์จากไฟล์ Page365 ที่อัปโหลดทุกเช้า · ค่าธรรมเนียมตามที่ตกลงไว้ (COD 1%, เสีย 1%, ค่าส่ง 15, VAT 7%, ถุง 1) · แอด = ค่าแอดทั้งบัญชีจาก Meta{split ? ' (เพจหลัก: PkJeans · เพจสอง: PKjeans2)' : ''}</li>
           <li>TikTok / Shopee / Lazada: จากไฟล์ยอดเงินที่อัปโหลดด้านบน · ถ้าไฟล์เป็นยอดที่ได้รับจริง ค่าธรรมเนียมถูกหักไว้แล้ว · สินค้าในออเดอร์จากไฟล์ หรือจากรอบใบสั่งในหน้าสั่งของ</li>
           <li>ทุน = ทุนในแคตตาล็อก (คอลัมน์ H หรือที่แก้ในเว็บ) ไม่ใช่ทุนใน Page365 ที่เป้ากำไรรายเดือนใช้ · หน้านี้ไม่เปลี่ยนตัวเลขของระบบแอด</li>
         </ul>
@@ -156,11 +176,13 @@ export function ProfitApp() {
   );
 }
 
-function ChannelRow({ c, data }: { c: ChannelProfit; data: ProfitData }) {
+/** `label` = one Facebook page's part of the Facebook row above it; `noAds` = no ad account belongs to it (unknown page). */
+function ChannelRow({ c, data, label, noAds }: { c: ChannelProfit; data: ProfitData; label?: string; noAds?: boolean }) {
   const notes: string[] = [];
   if (c.channel === 'Facebook') {
     const days = Math.round((Date.parse(data.to) - Date.parse(data.from)) / 86400_000) + 1;
     if (data.page365Days.length < days) notes.push(`ไฟล์ Page365 ${data.page365Days.length}/${days} วัน · แอดนับเฉพาะวันที่มีไฟล์`);
+    if (noAds) notes.push('ไม่ได้หักค่าแอด');
     if (!data.spend) notes.push(`ดึงค่าแอดไม่ได้${data.spendError ? `: ${data.spendError}` : ''}`);
   }
   if (c.noMoney) notes.push(`ยังไม่มียอดเงิน ${num(c.noMoney)} ออเดอร์ (อัปโหลดไฟล์ยอดเงิน)`);
@@ -169,13 +191,13 @@ function ChannelRow({ c, data }: { c: ChannelProfit; data: ProfitData }) {
   if (c.unpriced) notes.push(`ไม่มีทุน ${num(c.unpriced)} ตัว`);
   return (
     <tr>
-      <td><b>{c.channel}</b></td>
+      <td>{label ? <span className="muted">↳ {label}</span> : <b>{c.channel}</b>}</td>
       <td className="num">{num(c.orders)}</td>
       <td className="num">{num(c.pieces)}</td>
       <td className="num">{c.orders ? num(Math.round(c.revenue)) : '—'}</td>
       <td className="num">{c.orders ? num(Math.round(c.fees)) : '—'}</td>
       <td className="num">{c.orders ? num(Math.round(c.cost)) : '—'}</td>
-      <td className="num">{c.ads ? num(Math.round(c.ads)) : '—'}</td>
+      <td className="num">{c.channel === 'Facebook' && !data.spend ? <span className="bad">ดึงไม่ได้</span> : c.ads ? num(Math.round(c.ads)) : '—'}</td>
       <td className={`num ${c.profit < 0 ? 'bad' : 'good'}`}>{c.orders || c.ads ? <b>{num(Math.round(c.profit))}</b> : '—'}</td>
       <td className="num">{pct(c.profit, c.revenue)}</td>
       <td className="small">{notes.join(' · ') || <span className="muted">—</span>}</td>

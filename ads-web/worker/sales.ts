@@ -4,6 +4,7 @@
 //   Page365 (Facebook): the uploaded order export, by the order's own date
 // Rows come back aggregated per day (+ store / SKU), so a 62-day range stays small for the free plan.
 
+import { loadSplit, PAGE_JOIN, pageSql, type ShopPage, type SplitState } from './pageSplit.ts';
 import { BadRequest } from './validate.ts';
 
 export const MAX_DAYS = 62;
@@ -15,8 +16,10 @@ export interface SalesData {
   /** Bigseller orders per day and store (first appearance only) */
   bigsellerOrders: { date: string; store: string; orders: number }[];
   /** Page365 pieces per day and SKU */
-  page365: { date: string; sku: string; name: string; qty: number }[];
-  page365Orders: { date: string; orders: number; units: number; total: number }[];
+  page365: { date: string; sku: string; name: string; qty: number; page?: ShopPage }[];
+  page365Orders: { date: string; orders: number; units: number; total: number; page?: ShopPage }[];
+  /** The two-page split (pageSplit.ts); `page` is on the Page365 rows only while it is on */
+  split: SplitState;
   /** days that have a saved Bigseller round with order rows / a Page365 upload */
   bigsellerDays: string[];
   page365Days: string[];
@@ -32,6 +35,10 @@ export function parseRange(fromIn: string | null, toIn: string | null): { from: 
 }
 
 export async function salesData(db: D1Database, from: string, to: string): Promise<SalesData> {
+  const split = await loadSplit(db);
+  // Off: every bill is the main page's, and the rows stay one per day as before.
+  const page = split.on ? pageSql(split.since) : "'main'";
+  const join = split.on ? PAGE_JOIN : '';
   const [bs, bsOrders, p365, p365Orders, bsDays, p365Days] = await db.batch([
     db.prepare(
       `WITH first AS (SELECT order_no, sku, MIN(upload_id) AS upload_id FROM purchase_items GROUP BY order_no, sku)
@@ -46,17 +53,17 @@ export async function salesData(db: D1Database, from: string, to: string): Promi
        WHERE substr(upload_id, 1, 10) BETWEEN ?1 AND ?2 GROUP BY date, store`,
     ).bind(from, to),
     db.prepare(
-      `SELECT o.date, j.value ->> '$.sku' AS sku, MAX(j.value ->> '$.name') AS name, SUM(j.value ->> '$.qty') AS qty
-       FROM p365_orders o, json_each(o.items) j WHERE o.date BETWEEN ?1 AND ?2 GROUP BY o.date, sku`,
+      `SELECT o.date, ${page} AS page, j.value ->> '$.sku' AS sku, MAX(j.value ->> '$.name') AS name, SUM(j.value ->> '$.qty') AS qty
+       FROM p365_orders o ${join} JOIN json_each(o.items) j WHERE o.date BETWEEN ?1 AND ?2 GROUP BY o.date, page, sku`,
     ).bind(from, to),
-    db.prepare('SELECT date, COUNT(*) AS orders, SUM(units) AS units, SUM(total) AS total FROM p365_orders WHERE date BETWEEN ?1 AND ?2 GROUP BY date').bind(from, to),
+    db.prepare(`SELECT o.date, ${page} AS page, COUNT(*) AS orders, SUM(o.units) AS units, SUM(o.total) AS total FROM p365_orders o ${join} WHERE o.date BETWEEN ?1 AND ?2 GROUP BY o.date, page`).bind(from, to),
     db.prepare(
       `SELECT DISTINCT u.date FROM purchase_uploads u WHERE u.date BETWEEN ?1 AND ?2 AND EXISTS (SELECT 1 FROM purchase_items i WHERE i.upload_id = u.id)`,
     ).bind(from, to),
     db.prepare('SELECT date FROM p365_uploads WHERE date BETWEEN ?1 AND ?2').bind(from, to),
   ]);
   return {
-    from, to,
+    from, to, split,
     bigseller: bs.results as SalesData['bigseller'],
     bigsellerOrders: bsOrders.results as SalesData['bigsellerOrders'],
     page365: (p365.results as SalesData['page365']).map((r) => ({ ...r, sku: r.sku ?? '', name: r.name ?? '', qty: Number(r.qty) || 0 })),
