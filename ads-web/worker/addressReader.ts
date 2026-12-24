@@ -78,6 +78,9 @@ export async function chatInputInline(messages: ChatMessage[], orderNote = ''): 
   return out;
 }
 
+/** A phone was typed but isn't 9–10 digits starting with 0 (too long, too short, wrong). */
+export const BAD_PHONE = 'เบอร์โทรไม่ถูกต้อง (ไม่ครบหรือเกิน)';
+
 /** Shapes the result for Page365 and rejects what can't be right (bad postcode/phone → treated as doubtful). */
 export function cleanAddress(a: ReadAddress): ReadAddress & { problems: string[] } {
   const phone = a.phone.replace(/\D/g, '').replace(/^66(?=\d{9}$)/, '0');
@@ -96,7 +99,7 @@ export function cleanAddress(a: ReadAddress): ReadAddress & { problems: string[]
     // The model sometimes still notes a missing postcode; once the address book filled it, that's settled.
     if (postal.length === 5) a = { ...a, doubt: a.doubt.split(/[,;·\n]/).filter((x) => !/รหัสไปรษณีย์|postcode|zip/i.test(x)).join(', ').trim() };
     if (!/^\d{5}$/.test(postal)) problems.push('ไม่มีรหัสไปรษณีย์ 5 หลัก');
-    if (!/^0\d{8,9}$/.test(phone)) problems.push('ไม่มีเบอร์โทร');
+    if (!/^0\d{8,9}$/.test(phone)) problems.push(phone ? BAD_PHONE : 'ไม่มีเบอร์โทร');
     if (!a.province.trim() || !a.district.trim()) problems.push('ที่อยู่ไม่ครบ (ไม่มีอำเภอ/จังหวัด)');
     else if (!a.subdistrict.trim()) problems.push('ไม่มีตำบล/แขวง');
     if (a.doubt.trim()) problems.push(`ที่อยู่ไม่แน่ใจ: ${a.doubt.trim()}`);

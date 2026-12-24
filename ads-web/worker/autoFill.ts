@@ -7,6 +7,8 @@
 import { autoSendStep, queueSend, readySweep } from './autoSend.ts';
 import { flagStep } from './addressFlag.ts';
 import { askTambon } from './tambonAsk.ts';
+import { askPhone } from './phoneAsk.ts';
+import { BAD_PHONE } from './addressReader.ts';
 import { audit } from './db.ts';
 import { DISCORD_PERSONA } from '../../ads-engine/src/notify.ts';
 import { postToDeciders, type DiscordEnv } from './discord.ts';
@@ -234,6 +236,8 @@ export async function autoFillNote(env: AutoEnv, note: StoredNote, opts: { force
       if (plan.warnings.length) await audit(env.DB, 'อัตโนมัติ', 'fill.check', String(r.order.no), { warnings: plan.warnings.map((w) => w.slice(0, 80)) }).catch(() => null);
       // No ตำบล on the bill: the customer is asked in the chat (dry run until Benz switches it on; tambonAsk.ts).
       await askTambon(env as any, r.order, note.psid).catch((err) => console.error('tambon ask', err));
+      // A phone that isn't a phone: the customer is asked for a new one (dry run until Benz switches it on; phoneAsk.ts).
+      if (plan.warnings.some((w) => w.includes(BAD_PHONE))) await askPhone(env as any, r.order, note.psid).catch((err) => console.error('phone ask', err));
       // Remembered for the draft cleanup: a possibly cancelled order left unsent for 7 days is deleted.
       if (plan.warnings.includes(CANCEL_HINT)) await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES (?, ?)").bind(`cancel_hint:${r.order.no}`, note.at).run().catch(() => null);
       return { status: 'filled', order_no: r.order.no, reasons: plan.warnings };
