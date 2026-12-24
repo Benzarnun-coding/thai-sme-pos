@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { addressLine, cleanAddress, trimStreet } from './addressReader.ts';
+import { addressLine, BAD_PHONE, cleanAddress, trimStreet } from './addressReader.ts';
 
 const base = { found: true, name: 'สมพร ใจดี', phone: '+66 81 234 5678', street: '12 ม.3', subdistrict: 'พรุดินนา', district: 'คลองท่อม', province: 'กระบี่', postal_code: '', from_image: false, doubt: '', cancelled: false, size_mismatch: '', customer_sizes: [] as string[] };
 
@@ -38,4 +38,11 @@ test('the house-number box holds only the house number (19 Nov: the whole addres
   const a = cleanAddress({ ...base, street: '12 ม.3 ต.พรุดินนา อ.คลองท่อม จ.กระบี่ 81120' });
   assert.equal(a.street, '12 ม.3');
   assert.equal(addressLine(a), '12 ม.3 ต.พรุดินนา อ.คลองท่อม จ.กระบี่ 81120');
+});
+
+test('a phone that is too long or short is called wrong; a missing one is called missing', () => {
+  assert.ok(cleanAddress({ ...base, phone: '08123456789' }).problems.includes(BAD_PHONE));
+  assert.ok(cleanAddress({ ...base, phone: '081234' }).problems.includes(BAD_PHONE));
+  assert.ok(cleanAddress({ ...base, phone: '' }).problems.includes('ไม่มีเบอร์โทร'));
+  assert.ok(!cleanAddress({ ...base, phone: '0812345678' }).problems.includes(BAD_PHONE));
 });
