@@ -237,6 +237,8 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
   part (PK → pk, AR → ar, BB → bb … `locOfSku`) and adds an 'in' move at once (`stock_returns` row `approved`, history only); the same parcel
   is refused a second time. Old "รออนุมัติ" rows from the file version can still be decided.
 
+- Sheet scan confirm (2026-12-24): card "คืนเข้าสต็อกจากชีตสแกน" on `/catalog/stock`. Button pulls tab `สแกนรับของ` + `รายการตีกลับ` from the public sheet `ติดตามของตีกลับ BigSeller` into `stock_sheet_returns` (migration 0087) as pending. Nothing enters stock until staff press ยืนยันคืนเข้าสต็อก (or skip). Includes `ยกเลิกก่อนส่ง` (already cut from stock). SKUs match case-insensitively; warehouse from the SKU tab part (`locOfSku`, and codes like `NI8-2-PK-…`). Duplicate guard: order ID + parcel hashes already in `stock_returns`. After confirm, Worker writes column H `ยืนยันเข้าสต็อกแล้ว` and I Bangkok time + approver; the sheet already highlights the row. Write-back uses secret `GOOGLE_SA_KEY` (Sheets API + share the sheet with the service account as editor). If write-back fails, stock stays confirmed and the card offers retry. Does not overwrite columns A–G.
+
 - Idea #30 (Moss): Facebook returns have no parcel number, so the same box also takes the Page365 order number ("32594", or
   "32594 1071-BB-CR-44" to pick one SKU). Items come from the saved Facebook lines of the rounds (`purchase_uploads.extra`, newest round with the order; not `purchase_items`) (store
   `Facebook · Page365`); one SKU → 'in' move at once (`scanFacebookReturn`), several and no SKU typed → asks for the SKU.
