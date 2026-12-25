@@ -56,6 +56,13 @@ export interface StoredOrder {
 }
 
 /**
+ * E300/2–5 have short codes in Page365: "E300-328" = E300/3 size 28, our E3003-BB-MR-28 (bill #36898, 4 Dec 2026).
+ * Read as the catalog's SKU, so pieces, cost and order sheets know the product. Another colour digit is left unread.
+ */
+const E300_COLOURS: Record<string, string> = { 2: 'E3002-BB-NV', 3: 'E3003-BB-MR', 4: 'E3004-BB-BI', 5: 'E3005-BB-PB' };
+const longCodes = (detail: string) => detail.replace(/\(E300-([2-5])(\d{2})\)/gi, (_, c, size) => `(${E300_COLOURS[c]}-${size})`);
+
+/**
  * "501/3 ยีนส์กระบอกเล็ก... (5013-PK-BL-30) (5013-PK-BL-30) x1 THB 369.0" → one item per "(SKU) xN THB P".
  * Sizes are numbers or letters (KZ070-…-4XL, …-FE): until 25 Dec 2026 only numbers were read, and bills with letter
  * sizes were stored without items (no pieces, no catalog cost).
@@ -63,6 +70,7 @@ export interface StoredOrder {
 export function parseItems(detail: string | null | undefined): OrderItem[] {
   const out: OrderItem[] = [];
   if (!detail) return out;
+  detail = longCodes(detail);
   const re = /([^()]*?)\s*\(([A-Z0-9/]+)-([A-Z]+)-([A-Z0-9]*)-([A-Z0-9]+)\)\s*(?:\([^)]*\)\s*)*x\s*(\d+)\s*THB\s*(\d+(?:[.,]\d+)?)/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(detail))) {

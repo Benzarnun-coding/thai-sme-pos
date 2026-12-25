@@ -9,6 +9,11 @@ test('items are read from Page365 item detail', () => {
   assert.deepEqual(parseItems(''), []);
 });
 
+test('E300 short codes read as the catalog SKU; an unknown colour stays unread', () => {
+  const items = parseItems('E300/3 ขาสั้น (E300-328) (E300-328) x2 THB 698.0 E300/4 ขาสั้น (E300-436) x1 THB 349.0 E300 (E300-928) x1 THB 1.0 E300/3 (E3003-BB-MR-30) x1 THB 349.0');
+  assert.deepEqual(items.map((i) => [i.code, i.sku, i.qty, i.price]), [['E3003', 'E3003-BB-MR-28', 2, 698], ['E3004', 'E3004-BB-BI-36', 1, 349], ['E3003', 'E3003-BB-MR-30', 1, 349]]);
+});
+
 test('export times carry their offset; the Bangkok day follows', async () => {
   assert.equal(parseExportTime('2026-10-08 23:30:00 +0700')!.toISOString(), '2026-10-08T16:30:00.000Z');
   const { orders, errors, skipped } = await normaliseOrders([
