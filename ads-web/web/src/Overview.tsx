@@ -3,6 +3,7 @@ import { api, parseRange, type GoalStatus, rangeWindow, WINDOW_LABEL, windowLabe
 import { stageLabel, useCampaignActions } from './actions.tsx';
 import { baht, bahtRange, cvr, num, profitTone, roasTone, time, when } from './fmt.ts';
 import type { RulesTarget } from './RulesPage.tsx';
+import { PAGE_LABEL } from './pageView.ts';
 import { ALL, NONE, StageTabs, campaignsIn, type StageTab } from './StageTabs.tsx';
 import { Icon, StatusSwitch } from './ui.tsx';
 
@@ -69,14 +70,19 @@ export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRu
           // Says so when known-wrong Meta purchases (Settings → meta_adjustments) were taken off the Meta figures.
           const cut = data.adjusted && (data.adjusted.value > 0 || data.adjusted.purchases > 0)
             ? ` · หักยอดที่ Meta นับผิดแล้ว ${baht(data.adjusted.value)}${data.adjusted.purchases ? ` (${num(data.adjusted.purchases)} ออเดอร์)` : ''}` : '';
+          // The whole shop, like the profit page; which page it came from is named under the numbers.
+          const pages = a?.pages?.filter((p) => p.orders) ?? [];
+          const split = pages.length > 1;
+          const full = a && a.covered === a.dates;
           return (
             <>
               <Kpi label={`ยอดขาย${tag}`} value={baht(a ? a.revenue : all.value)}
-                sub={a ? `เฉลี่ย ${baht(a.orders ? a.revenue / a.orders : 0)}/ออเดอร์ · Meta นับ ${baht(all.value)}${cut}` : all.purchases ? `เฉลี่ย ${baht(all.value / all.purchases)}/ออเดอร์ · ตามที่ติ๊กใน Meta${cut}` : undefined} />
-              <Kpi label="ใช้จ่าย" value={baht(all.spend)} sub={`${spending} แคมเปญที่ใช้เงิน`} />
+                sub={a ? `เฉลี่ย ${baht(a.orders ? a.revenue / a.orders : 0)}/ออเดอร์${split ? ` · ${pages.map((p) => `${PAGE_LABEL[p.page]} ${baht(p.revenue)}`).join(' · ')}` : ''} · Meta นับ ${baht(all.value)}${cut}` : all.purchases ? `เฉลี่ย ${baht(all.value / all.purchases)}/ออเดอร์ · ตามที่ติ๊กใน Meta${cut}` : undefined} />
+              <Kpi label="ใช้จ่าย" value={baht(full ? a.ads : all.spend)}
+                sub={`${spending} แคมเปญที่ใช้เงิน${full && a.ads_second ? ` · เพจหลัก ${baht(a.ads_main)} · เพจสอง ${baht(a.ads_second)}` : ''}${a?.ads_second_error ? ' · อ่านค่าแอดเพจสองไม่ได้ ยังไม่รวม' : ''}`} />
               <Kpi label={`ออเดอร์${tag}`} value={num(a ? a.orders : all.purchases)}
                 sub={a
-                  ? `Meta นับ ${num(all.purchases)} · ไม่ใช่แอด ${num(a.organic_orders)} · ค่าแอด ${baht(a.orders ? a.ads / a.orders : 0)}/ออเดอร์จริง${a.covered < a.dates ? ' · ยังขาดไฟล์บางวัน' : ''}`
+                  ? `${split ? `${pages.map((p) => `${PAGE_LABEL[p.page]} ${num(p.orders)}`).join(' · ')} · ` : ''}Meta นับ ${num(all.purchases)} · ไม่ใช่แอด ${num(a.organic_orders)} · ค่าแอด ${baht(a.orders ? a.ads / a.orders : 0)}/ออเดอร์จริง${a.covered < a.dates ? ' · ยังขาดไฟล์บางวัน' : ''}`
                   : all.purchases ? `ค่าแอด ${baht(all.spend / all.purchases)}/ออเดอร์${all.clicks ? ` · CVR ${num((all.purchases / all.clicks) * 100, 2)}%` : ''} · ตามที่ติ๊กใน Meta` : undefined} />
             </>
           );
@@ -88,13 +94,15 @@ export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRu
             ? `${data.actual.revenue ? num((data.actual.cost / data.actual.revenue) * 100) : 0}% ของยอด · ${num(data.actual.units)} ตัว · + ค่าใช้จ่ายต่อออเดอร์ ${baht(data.actual.fees)} (COD, ของเสีย, ส่ง, VAT, ซอง)`
             : 'อัปโหลดไฟล์ Page365 เพื่อดูทุนจริง'}
         />
-        <Kpi label="ROAS" value={all.spend ? num(all.value / all.spend, 2) : '–'} sub="ยอดขาย ÷ ค่าแอด" />
+        {data.actual
+          ? <Kpi label="ROAS · ของจริง" value={data.actual.ads ? num(data.actual.revenue / data.actual.ads, 2) : '–'} sub={`ยอดขายจริง ÷ ค่าแอด · ตามที่ Meta นับ ${all.spend ? num(all.value / all.spend, 2) : '–'}`} />
+          : <Kpi label="ROAS" value={all.spend ? num(all.value / all.spend, 2) : '–'} sub="ยอดขาย ÷ ค่าแอด (ตามที่ติ๊กใน Meta)" />}
         {data.actual ? (
           <Kpi
             label={data.actual.covered === data.actual.dates ? 'กำไรสุทธิ · ของจริง Page365' : `กำไรสุทธิ · ของจริง ${data.actual.covered}/${data.actual.dates} วัน`}
             value={baht(data.actual.net)}
             tone={data.actual.net < 0 ? 'bad' : 'good'}
-            sub={`ยอดจริง ${baht(data.actual.revenue)} (${num(data.actual.orders)} ออเดอร์) − ทุน+ค่าใช้จ่าย ${baht(data.actual.cost + data.actual.fees)} − แอด ${baht(data.actual.ads)} · ไม่ใช่แอด ${baht(data.actual.organic_revenue)}${data.actual.covered < data.actual.dates ? ` · อัปโหลดไฟล์ให้ครบทุกวันเพื่อดูทั้งช่วง` : ''}`}
+            sub={`ยอดจริง ${baht(data.actual.revenue)} (${num(data.actual.orders)} ออเดอร์) − ทุน+ค่าใช้จ่าย ${baht(data.actual.cost + data.actual.fees)} − แอด ${baht(data.actual.ads)}${data.actual.ads_second_error ? ' (ยังไม่หักแอดเพจสอง)' : ''} · ไม่ใช่แอด ${baht(data.actual.organic_revenue)}${data.actual.covered < data.actual.dates ? ` · อัปโหลดไฟล์ให้ครบทุกวันเพื่อดูทั้งช่วง` : ''}`}
           />
         ) : (
           <Kpi
@@ -196,13 +204,13 @@ function GoalCard({ month }: { month?: string }) {
       </div>
       <p className={`sb-status ${gap >= 0 ? 'good' : 'bad'}`}>
         {gap >= 0 ? `▲ นำเป้า ${baht(gap)}` : `▼ ช้ากว่าเป้า ${baht(-gap)}`}
-        <span className="muted"> · ยอดจริง Page365 {g.days.length} วัน{g.missing.length ? ` (ขาดไฟล์ ${g.missing.length} วัน)` : ''} · {g.month === '2026-11' ? 'ไม่รวมแคมเปญที่โดนแฮก · ' : ''}หลังหักทุน ค่าใช้จ่ายต่อออเดอร์ และค่าแอด</span>
+        <span className="muted"> · ยอดจริง Page365 {g.days.length} วัน{g.missing.length ? ` (ขาดไฟล์ ${g.missing.length} วัน)` : ''} · {g.month === '2026-11' ? 'ไม่รวมแคมเปญที่โดนแฮก · ' : ''}หลังหักทุน ค่าใช้จ่ายต่อออเดอร์ และค่าแอด{g.second_error === undefined ? '' : g.second_error ? ' · ยังไม่หักแอดเพจสอง (อ่านไม่ได้)' : ' · รวมทุกเพจ'}</span>
       </p>
 
       <div className="goal-grid">
         <div><span className="muted small">เฉลี่ยต่อวัน</span><b className={g.avg_net !== null && g.avg_net >= perDayGoal ? 'good' : 'bad'}>{g.avg_net === null ? '–' : baht(g.avg_net)}</b><span className="muted small">เป้า {baht(perDayGoal)}/วัน</span></div>
         <div><span className="muted small">คาดสิ้นเดือน</span><b className={onTrack ? 'good' : 'bad'}>{g.projected === null ? '–' : baht(g.projected)}</b><span className="muted small">ถ้าเฉลี่ยเท่าเดิม</span></div>
-        <div><span className="muted small">MER จริง 7 วัน</span><b className={g.mer_7d !== null && g.mer_7d >= g.goal.scale_mer ? 'good' : 'bad'}>{g.mer_7d === null ? '–' : num(g.mer_7d, 2)}</b><span className="muted small">เป้า ≥ {g.goal.scale_mer} · ผ่านแล้วขยายงบได้</span></div>
+        <div><span className="muted small">MER จริง 7 วัน{g.second_error === undefined ? '' : ' (เพจหลัก)'}</span><b className={g.mer_7d !== null && g.mer_7d >= g.goal.scale_mer ? 'good' : 'bad'}>{g.mer_7d === null ? '–' : num(g.mer_7d, 2)}</b><span className="muted small">เป้า ≥ {g.goal.scale_mer} · ผ่านแล้วขยายงบได้</span></div>
         <div><span className="muted small">ออเดอร์หลายตัว (ปิดการขาย)</span><b>{g.multi_share_7d === null ? '–' : `${num(g.multi_share_7d * 100)}%`}</b><span className="muted small">7 วันล่าสุด · ทั้งเดือน {g.multi_share === null ? '–' : `${num(g.multi_share * 100)}%`} · {g.units_per_order === null ? '–' : num(g.units_per_order, 2)} ตัว/ออเดอร์</span></div>
         <div><span className="muted small">ยอดขายที่ต้องได้/วัน</span><b>{g.target_revenue_per_day ? baht(g.target_revenue_per_day) : '–'}</b><span className="muted small">กำไรก่อนแอด {g.gross_margin === null ? '–' : `${num(g.gross_margin * 100, 1)}%`} · ที่ MER {g.goal.scale_mer}</span></div>
       </div>

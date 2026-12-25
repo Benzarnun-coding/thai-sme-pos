@@ -17,10 +17,11 @@ export interface CatalogCostRow { tab: string; sku: string; spu: string; cost: n
 export interface CostChange { tab: string; sku: string; from: number | null; to: number; source: 'sheet' | 'web' | 'none' }
 export interface CostPlan { solved: Solved[]; changes: CostChange[]; missing: Solved[]; explained: number; orders: number }
 
-type Band = 'std' | 'big';
+/** Number sizes: under 38 / 38 and up. A letter size is its own band (AM T-shirts: L 70, 2XL 95). */
+type Band = string;
 const up = (s: unknown) => cleanSku(s).toUpperCase();
 const splitSku = (sku: string): [string, string] => { const i = sku.lastIndexOf('-'); return i > 0 ? [sku.slice(0, i), sku.slice(i + 1)] : [sku, '']; };
-const bandOf = (size: string): Band => (/^\d+$/.test(size) && Number(size) >= 38 ? 'big' : 'std');
+const bandOf = (size: string): Band => (!size || /^\d+$/.test(size) ? (Number(size) >= 38 ? 'big' : 'std') : size.toUpperCase());
 const median = (v: number[]) => { const s = [...v].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
 /** Pure: Page365's cost per piece for each product × size band, from whole-order costs. */

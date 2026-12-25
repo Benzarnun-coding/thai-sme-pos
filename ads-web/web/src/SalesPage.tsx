@@ -13,6 +13,9 @@ const WINDOWS: Window[] = ['last_7d', 'last_14d', 'last_30d'];
 
 interface DayTotal { date: string; revenue: number; orders: number; units: number; cost: number; fees: number; spend: number; profit: number; campaigns: number; uncosted: number; costedRevenue: number; organicRevenue: number; organicOrders: number; actual: boolean }
 
+/** Rows that are no campaign: bills no ad fits, page two, bills without a page. */
+const notCampaign = (id: string) => id === 'none' || id.startsWith('page-');
+
 /** Conservative figures (higher cost, lower profit) throughout, matching the rest of the dashboard. */
 function totalOf(rows: SalesRow[], date = ''): DayTotal {
   return rows.reduce<DayTotal>((t, r) => ({
@@ -25,12 +28,12 @@ function totalOf(rows: SalesRow[], date = ''): DayTotal {
     fees: t.fees + (r.calc.method === 'actual' ? r.calc.fees : 0),
     spend: t.spend + r.spend,
     profit: t.profit + (r.profit_low ?? 0),
-    campaigns: t.campaigns + (r.campaign_id === 'none' ? 0 : 1),
+    campaigns: t.campaigns + (notCampaign(r.campaign_id) ? 0 : 1),
     uncosted: t.uncosted + (r.calc.method === 'none' ? 1 : 0),
     costedRevenue: t.costedRevenue + (r.calc.method === 'none' ? 0 : r.revenue),
     // Real orders no ad could be credited for (Page365 days only): organic, came back later, untagged.
-    organicRevenue: t.organicRevenue + (r.campaign_id === 'none' ? r.revenue : 0),
-    organicOrders: t.organicOrders + (r.campaign_id === 'none' ? r.orders : 0),
+    organicRevenue: t.organicRevenue + (notCampaign(r.campaign_id) ? r.revenue : 0),
+    organicOrders: t.organicOrders + (notCampaign(r.campaign_id) ? r.orders : 0),
     actual: t.actual || r.calc.method === 'actual',
   }), { date, revenue: 0, orders: 0, units: 0, cost: 0, fees: 0, spend: 0, profit: 0, campaigns: 0, uncosted: 0, costedRevenue: 0, organicRevenue: 0, organicOrders: 0, actual: false });
 }
@@ -41,7 +44,7 @@ const todayBkk = () => new Date(Date.now() + 7 * 3_600_000).toISOString().slice(
 export function SalesPage({ data, onOpenCampaign }: { data: Overview; onOpenCampaign: (id: string) => void }) {
   const { toast } = useUi();
   const [window, setWindow] = useState<Window>('last_14d');
-  const [report, setReport] = useState<{ rows: SalesRow[]; uploaded: string[]; main_only?: boolean; fetched_at: string; warning: string | null } | null>(null);
+  const [report, setReport] = useState<{ rows: SalesRow[]; uploaded: string[]; second_error?: string | null; fetched_at: string; warning: string | null } | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState('');
   const [date, setDate] = useState<string | null>(null);
@@ -104,7 +107,7 @@ export function SalesPage({ data, onOpenCampaign }: { data: Overview; onOpenCamp
         </div>
       </div>
       <P365UploadCard window={window} onUploaded={() => setReloadKey((k) => k + 1)} campaignName={(id) => data.campaigns.find((c) => c.id === id)?.name ?? `แคมเปญ ${id}`} />
-      {report?.main_only && <p className="small muted">วันที่มีไฟล์ Page365 นับเฉพาะบิลเพจหลัก · เพจสองและบิลไม่ทราบเพจดูที่ <a href="/catalog/sales">ยอดขาย</a> และ <a href="/catalog/profit">กำไร</a></p>}
+      {report?.second_error && <p className="small warn">อ่านค่าแอดเพจสองไม่ได้ ({report.second_error}) กำไรด้านล่างยังไม่ได้หักส่วนนี้</p>}
       {report?.warning && <div className="banner">{report.warning}</div>}
       {error && <div className="error">{error}</div>}
       {!report && !error && <div className="skeleton" style={{ height: 320 }} />}
@@ -127,7 +130,7 @@ export function SalesPage({ data, onOpenCampaign }: { data: Overview; onOpenCamp
                       <td><b>{thaiDay(d.date)}</b>{d.date === todayBkk() && <span className="muted small"> (วันนี้ ยังไม่ครบ)</span>}{report?.uploaded.includes(d.date) && <span className="badge ok-badge" style={{ marginLeft: 6 }}>ของจริง</span>}</td>
                       <td className="num strong">{baht(d.revenue)}</td>
                       <td className="num">{d.actual ? baht(d.revenue - d.organicRevenue) : <span className="muted">–</span>}</td>
-                      <td className="num" title="ออเดอร์จริงที่จับคู่กับแอดไม่ได้: organic, เห็นแอดแล้วทักทีหลัง, ไม่ได้ติ๊กเข้า Meta">{d.actual ? <>{baht(d.organicRevenue)}<span className="muted small"> ({num(d.organicOrders)} ออเดอร์ · {d.revenue ? num((d.organicRevenue / d.revenue) * 100) : 0}%)</span></> : <span className="muted">–</span>}</td>
+                      <td className="num" title="ออเดอร์จริงที่จับคู่กับแอดไม่ได้: organic, เห็นแอดแล้วทักทีหลัง, ไม่ได้ติ๊กเข้า Meta, เพจสอง และบิลไม่ทราบเพจ">{d.actual ? <>{baht(d.organicRevenue)}<span className="muted small"> ({num(d.organicOrders)} ออเดอร์ · {d.revenue ? num((d.organicRevenue / d.revenue) * 100) : 0}%)</span></> : <span className="muted">–</span>}</td>
                       <td className="num">{num(d.orders)}</td>
                       <td className="num">{num(d.units)}</td>
                       <td className="num">{baht(d.cost - d.fees)}</td>
@@ -179,7 +182,7 @@ export function SalesPage({ data, onOpenCampaign }: { data: Overview; onOpenCamp
                         <Fragment key={r.campaign_id}>
                           <tr className={isOpen ? 'open' : ''}>
                             <td className="campaign-cell">
-                              <button className="name-link" onClick={() => onOpenCampaign(r.campaign_id)}>{r.name}</button>
+                              {notCampaign(r.campaign_id) ? <b>{r.name}</b> : <button className="name-link" onClick={() => onOpenCampaign(r.campaign_id)}>{r.name}</button>}
                               <div className="small muted">{stageLabel(data.stages, r.stage_id)}</div>
                             </td>
                             <td className="num strong">{baht(r.revenue)}</td>

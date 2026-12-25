@@ -84,7 +84,7 @@ export async function saveImportMap(db: D1Database, input: any, user: string): P
 
 export interface ProfitData {
   from: string; to: string;
-  page365: { order_no: string; date: string; total: number; fee: number; page?: ShopPage; items: { sku: string; name: string; qty: number; price: number }[] }[];
+  page365: { order_no: string; date: string; total: number; fee: number; /** Page365's cost of the whole bill */ cost: number | null; page?: ShopPage; items: { sku: string; name: string; qty: number; price: number }[] }[];
   marketplace: (MpOrderRow & { file: string })[];
   /** Order-sheet items (first appearance) of marketplace orders first seen in the range or with money in it */
   sheetItems: { order_no: string; date: string; store: string; sku: string; qty: number }[];
@@ -136,7 +136,7 @@ export async function profitData(db: D1Database, from: string, to: string, fees:
   const [mp, items, days, files] = batch;
   return {
     from, to,
-    page365: orders.map((o) => ({ order_no: o.order_no, date: o.date, total: o.total, fee: Math.round(orderFees(o, fees) * 100) / 100, ...(split.on ? { page: o.page } : {}), items: o.items.map((i) => ({ sku: i.sku, name: i.name, qty: i.qty, price: i.price })) })),
+    page365: orders.map((o) => ({ order_no: o.order_no, date: o.date, total: o.total, fee: Math.round(orderFees(o, fees) * 100) / 100, cost: o.cost, ...(split.on ? { page: o.page } : {}), items: o.items.map((i) => ({ sku: i.sku, name: i.name, qty: i.qty, price: i.price })) })),
     marketplace: (mp.results as any[]).map((r) => ({ ...r, items: r.items ? JSON.parse(r.items) : null })),
     sheetItems: (items.results as ProfitData['sheetItems']).map((r) => ({ ...r, qty: Number(r.qty) || 0 })),
     spend: spendRows.rows, spendError: spendRows.error, split, spend2: second.rows, spend2Error: second.error,

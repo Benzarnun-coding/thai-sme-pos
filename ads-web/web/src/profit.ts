@@ -1,8 +1,9 @@
 // Profit per channel and per product (/catalog/profit). Facebook = Page365 orders (prices per item, the shop's
 // per-order fees, Meta ad spend); TikTok / Shopee / Lazada = the platforms' money files (money.ts) with the items
 // from the file or from the order-sheet rounds. Each order's money and fees are split over its items by value, so
-// product rows add up to the channel totals. Cost = the catalog's ทุน (sheet H, or typed on the website) — not the
-// cost Page365 has, which the monthly goal uses. Nothing here feeds the ads rules.
+// product rows add up to the channel totals. Cost: a Facebook bill costs what Page365 says it cost, the figure the
+// overview and the monthly goal use, so every page shows the same profit (Benz 2026-12-25); the catalog's ทุน only says
+// how it splits over the bill's products. Marketplace orders use the catalog's ทุน. Nothing here feeds the ads rules.
 
 import type { ProfitData } from './api.ts';
 import { overrideOf, skuKey, spuOf } from './catalog.ts';
@@ -46,8 +47,23 @@ export function profit(d: ProfitData, lookup: Lookup, sell: Map<string, number>)
   const ch = (c: Channel) => { const x = channels.get(c) ?? emptyChannel(c); channels.set(c, x); return x; };
   const products = new Map<string, ProductProfit>();
 
+  /** Cost per line; with the bill's own cost the lines add up to it (unknown products take what the known ones leave). */
+  function lineCosts(lines: Line[], billCost: number | null): (number | null)[] {
+    const own = lines.map((l) => { const u = priceOf(l.sku, lookup).price; return u === null ? null : u * l.qty; });
+    if (billCost === null) return own;
+    const known = own.reduce((t: number, x) => t + (x ?? 0), 0), rest = billCost - known;
+    const open = lines.reduce((t, l, i) => t + (own[i] === null ? l.qty : 0), 0);
+    if (open > 0 && rest >= 0) return own.map((x, i) => x ?? (rest * lines[i].qty) / open);
+    if (known > 0) return own.map((x) => ((x ?? 0) * billCost) / known);
+    const qty = lines.reduce((t, l) => t + l.qty, 0);
+    return lines.map((l) => (qty ? (billCost * l.qty) / qty : billCost / lines.length));
+  }
+
   /** Split an order's revenue and fees over its lines (by value, else by sell price × qty, else by qty). */
-  function book(channel: Channel, lines: Line[], revenue: number, fees: number) {
+  function book(channel: Channel, items: Line[], revenue: number, fees: number, billCost: number | null = null) {
+    // A bill whose items couldn't be read still has its money: one row for it, no pieces.
+    const lines = items.length ? items : [{ sku: '', name: '(อ่านรายการสินค้าไม่ได้)', qty: 0, value: null }];
+    const costs = lineCosts(lines, billCost);
     const c = ch(channel);
     c.orders++;
     c.revenue += revenue;
@@ -59,7 +75,7 @@ export function profit(d: ProfitData, lookup: Lookup, sell: Map<string, number>)
       return p && p > 0 ? p * l.qty : 0;
     });
     const useQty = weights.every((w) => w === 0) || weights.some((w, i) => w === 0 && lines[i].qty > 0);
-    const w = useQty ? lines.map((l) => l.qty) : weights;
+    const w = lines.every((l) => l.qty === 0) ? lines.map(() => 1) : useQty ? lines.map((l) => l.qty) : weights;
     const sum = w.reduce((a, b) => a + b, 0) || 1;
     lines.forEach((l, i) => {
       const share = w[i] / sum;
@@ -69,20 +85,20 @@ export function profit(d: ProfitData, lookup: Lookup, sell: Map<string, number>)
         key, label: r ? labelFor(r, 'warehouse', lookup) : (l.name || l.sku || '(ไม่มี SKU)'), tab: r?.tab ?? '', spu: r ? spuOf(r.sku) : '', known: !!r,
         pieces: 0, revenue: 0, fees: 0, cost: 0, profit: 0, unpriced: 0, channels: {},
       };
-      const unit = priceOf(l.sku, lookup).price;
       p.pieces += l.qty;
       p.revenue += revenue * share;
       p.fees += fees * share;
       p.channels[channel] = (p.channels[channel] ?? 0) + l.qty;
       c.pieces += l.qty;
-      if (unit === null) { p.unpriced += l.qty; c.unpriced += l.qty; } else { p.cost += unit * l.qty; c.cost += unit * l.qty; }
+      const cost = costs[i];
+      if (cost === null) { p.unpriced += l.qty; c.unpriced += l.qty; } else { p.cost += cost; c.cost += cost; }
       products.set(key, p);
     });
   }
 
   for (const o of d.page365) {
     // Page365's item price is already the line total ("x3 THB 1107"), not a price per piece.
-    book('Facebook', o.items.map((i) => ({ sku: i.sku, name: i.name, qty: Number(i.qty) || 0, value: Number(i.price) || 0 })), o.total, o.fee);
+    book('Facebook', o.items.map((i) => ({ sku: i.sku, name: i.name, qty: Number(i.qty) || 0, value: Number(i.price) || 0 })), o.total, o.fee, o.cost ?? null);
   }
 
   // Items per marketplace order from the order-sheet rounds; `inRange` = it first appeared in this range.

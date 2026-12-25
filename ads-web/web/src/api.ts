@@ -120,7 +120,9 @@ export interface CampaignView extends EntityView {
 
 export interface Guardrails { max_change_pct_per_run: number; min_daily_budget: number; max_daily_budget: number; max_total_daily_budget: number; start_daily_budget?: number; winner_max_daily_budget?: number; increase_gap_hours?: number; free_increase_below?: number; brake_yesterday?: 'off' | 'dry' | 'on'; breakeven_source?: 'catalog' | 'orders'; morning_wait?: boolean }
 
-export interface OverviewActual { dates: number; covered: number; revenue: number; orders: number; units: number; cost: number; fees: number; gross: number; ads: number; net: number; organic_revenue: number; organic_orders: number }
+export interface OverviewActual { dates: number; covered: number; revenue: number; orders: number; units: number; cost: number; fees: number; gross: number; ads: number; net: number; organic_revenue: number; organic_orders: number;
+  /** The same totals split by Facebook page (null = pages aren't split); ads_second null = page two's ad spend couldn't be read */
+  pages: { page: ShopPage; orders: number; revenue: number }[] | null; ads_main: number; ads_second: number | null; ads_second_error: string | null }
 
 export interface Overview {
   account: string;
@@ -154,6 +156,8 @@ export interface GoalStatus {
   month: string; goal: Goal; days_in_month: number; elapsed: string[]; days: GoalDay[]; missing: string[];
   net: number; revenue: number; ads: number; avg_net: number | null; projected: number | null; needed_per_day: number;
   gross_margin: number | null; mer: number | null; target_revenue_per_day: number | null; mer_7d: number | null; mer_7d_days: number; multi_share: number | null; multi_share_7d: number | null; units_per_order: number | null;
+  /** Why page two's ad spend is missing from the net (null = it is in; absent = pages aren't split) */
+  second_error?: string | null;
   weeks: GoalWeek[];
 }
 export interface Settings { dry_run: boolean; kill_switch: boolean; guardrails: Guardrails; sheet_id: string; sheet_tabs: string[]; cod_share_pct: number; cod_fee: number; ads_cost_sheet_id: string; ads_cost_tab: string; cost_editors: string[]; order_fees: OrderFees; goal: Goal }
@@ -354,7 +358,7 @@ export interface PageBill { order_no: string; date: string; created_at: string; 
 /** /catalog/profit: Page365 orders (with the shop's per-order fee), marketplace money, order-sheet items, Meta spend. */
 export interface ProfitData {
   from: string; to: string;
-  page365: { order_no: string; date: string; total: number; fee: number; page?: ShopPage; items: { sku: string; name: string; qty: number; price: number }[] }[];
+  page365: { order_no: string; date: string; total: number; fee: number; cost?: number | null; page?: ShopPage; items: { sku: string; name: string; qty: number; price: number }[] }[];
   /** Two pages in one Page365 shop (worker/pageSplit.ts). On: `spend` = the main account, `spend2` = page two's (null = couldn't be read) */
   split?: SplitState; spend2?: { date: string; spend: number }[] | null; spend2Error?: string | null;
   marketplace: (MpOrder & { file: string })[];
@@ -509,7 +513,7 @@ export const api = {
   actualSales: () => call<ActualSales[]>('GET', '/api/actual-sales'),
   saveActualSales: (date: string, v: { orders: number | null; pieces: number | null; revenue: number | null }) => call<{ ok: true }>('PUT', `/api/actual-sales/${date}`, v),
   conversions: (date: string, window: Window) => call<{ date: string; cod_fee: number; campaigns: ConversionCampaign[]; fetched_at: string }>('GET', `/api/conversions?date=${date}&window=${window}`),
-  salesReport: (window: Window) => call<{ window: Window; rows: SalesRow[]; uploaded: string[]; main_only?: boolean; fetched_at: string; warning: string | null }>('GET', `/api/sales-report?window=${window}`),
+  salesReport: (window: Window) => call<{ window: Window; rows: SalesRow[]; uploaded: string[]; second_error?: string | null; fetched_at: string; warning: string | null }>('GET', `/api/sales-report?window=${window}`),
   p365Excluded: () => call<{ bills: P365ExcludedBill[] }>('GET', '/api/p365/excluded'),
   excludeP365: (order_no: string, why: string) => call<{ ok: true }>('POST', '/api/p365/excluded', { order_no, why }),
   unexcludeP365: (order_no: string) => call<{ ok: true; note: string }>('DELETE', `/api/p365/excluded?order_no=${encodeURIComponent(order_no)}`),

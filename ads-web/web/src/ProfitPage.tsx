@@ -1,7 +1,7 @@
 // /catalog/profit — "กำไร": what each channel and each product really made in a range. Facebook from Page365 (prices,
 // the shop's per-order fees) less Meta ad spend; TikTok / Shopee / Lazada from the platforms' own money files, uploaded
-// here (read in the browser, columns guessed and picked once, remembered for the team). Cost = the catalog's ทุน.
-// Display only: nothing here changes the ads rules or the monthly goal (which uses Page365's own cost).
+// here (read in the browser, columns guessed and picked once, remembered for the team). Cost: profit.ts.
+// Display only: nothing here changes the ads rules or the monthly goal.
 
 import { useEffect, useMemo, useState } from 'react';
 import { api, type ImportMap, type ProfitData } from './api.ts';
@@ -80,7 +80,7 @@ export function ProfitApp() {
           <HomeLogo text="฿" />
           <div>
             <h1>กำไร</h1>
-            <p className="muted small clip">ต่อช่องทางและต่อสินค้า · Facebook จาก Page365 · TikTok/Shopee จากไฟล์ยอดเงินของแต่ละแพลตฟอร์ม · ทุนจากแคตตาล็อก</p>
+            <p className="muted small clip">ต่อช่องทางและต่อสินค้า · Facebook จาก Page365 · TikTok/Shopee จากไฟล์ยอดเงินของแต่ละแพลตฟอร์ม</p>
           </div>
         </div>
       </header>
@@ -169,7 +169,7 @@ export function ProfitApp() {
         <ul>
           <li>Facebook: ออเดอร์จากไฟล์ Page365 ที่อัปโหลดทุกเช้า · ค่าธรรมเนียมตามที่ตกลงไว้ (COD 1%, เสีย 1%, ค่าส่ง 15, VAT 7%, ถุง 1) · แอด = ค่าแอดทั้งบัญชีจาก Meta{split ? ' (เพจหลัก: PkJeans · เพจสอง: PKjeans2)' : ''}</li>
           <li>TikTok / Shopee / Lazada: จากไฟล์ยอดเงินที่อัปโหลดด้านบน · ถ้าไฟล์เป็นยอดที่ได้รับจริง ค่าธรรมเนียมถูกหักไว้แล้ว · สินค้าในออเดอร์จากไฟล์ หรือจากรอบใบสั่งในหน้าสั่งของ</li>
-          <li>ทุน = ทุนในแคตตาล็อก (คอลัมน์ H หรือที่แก้ในเว็บ) ไม่ใช่ทุนใน Page365 ที่เป้ากำไรรายเดือนใช้ · หน้านี้ไม่เปลี่ยนตัวเลขของระบบแอด</li>
+          <li>ทุนของ Facebook = ทุนในบิล Page365 ตัวเดียวกับหน้าแรกและเป้ากำไร (แบ่งให้สินค้าในบิลตามทุนในแคตตาล็อก) · ทุนของ TikTok / Shopee / Lazada = ทุนในแคตตาล็อก · หน้านี้ไม่เปลี่ยนตัวเลขของระบบแอด</li>
         </ul>
       </section>
     </div>

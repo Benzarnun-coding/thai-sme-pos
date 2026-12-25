@@ -34,7 +34,8 @@ import { PRIVACY_HTML } from './privacy.ts';
 import { deletionStatusPage, handleDeletionCallback } from './dataDeletion.ts';
 import { autoDays, LATE_DAYS, LATE_DRY, LATE_LIVE, LATE_MAX_DAYS, LATE_SWITCH, lateAction, lateBills, lateDays, lateStep, newLateJob, type LateJob } from './lateBills.ts';
 import { parseRange, salesData } from './sales.ts';
-import { choosePage, fillPages, isMain, loadSplit, pageBills, PAGES, recordKnownMain, savePages, secondPageSpend, setSplit, type BillPage, type ShopPage } from './pageSplit.ts';
+import { pagesLine, shopTotals, type ShopTotals } from './shopTotals.ts';
+import { choosePage, fillPages, isMain, loadSplit, pageBills, PAGES, recordKnownMain, savePages, secondPageSpend, setSplit, type BillPage, type SecondSpend, type ShopPage, type SplitState } from './pageSplit.ts';
 import { listImportMaps, profitData, saveImportMap, saveMpOrders, validateMpOrders } from './mpOrders.ts';
 import { opsFacts, opsText } from './opsDigest.ts';
 import { addReturns, decideReturn, listReturns, parseFacebookReturn, scanFacebookReturn, scanReturn, validateReturns } from './stockReturns.ts';
@@ -1405,7 +1406,7 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   // ---- Discord bot: a test question with buttons ----
   // Preview of the daily AI cost message for #report (nothing is sent).
   if (path === '/api/ai-cost' && method === 'GET') { const f = await aiCostFacts(env.DB, url.searchParams.get('date') || bkkDate(1)); return json({ ...f, text: aiCostText(f) }); }
-  if (path === '/api/goal' && method === 'GET') return json(await loadGoal(env, url.searchParams.get('month')));
+  if (path === '/api/goal' && method === 'GET') return json(await loadGoal(env, url.searchParams.get('month'), 'shop'));
   // A note from the owners to the deciders, posted by the bot (e.g. the plan summary for Max).
   if (path === '/api/discord/announce' && method === 'POST') {
     if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
@@ -2396,7 +2397,7 @@ async function overview(env: Env, window: Window, fresh: boolean) {
     // Order-by-order costing from stored hourly purchases (today's come live).
     txContext(env, data, window),
     loadUploads(env.DB, actualDates),
-    loadOrders(env.DB, actualDates).then((os) => os.filter(isMain)),
+    loadOrders(env.DB, actualDates),
     loadAdjustments(env.DB, windowDates(window)),
   ]);
   // Known-wrong purchases (meta_adjustments) come off the viewed window's Meta figures before anything is shown.
@@ -2474,13 +2475,12 @@ async function overview(env: Env, window: Window, fresh: boolean) {
   });
 
   // Real orders (Page365 uploads) for the days in this window: the KPI card prefers these over the Meta estimate.
-  let actual: null | { dates: number; covered: number; revenue: number; orders: number; units: number; cost: number; fees: number; gross: number; ads: number; net: number; organic_revenue: number; organic_orders: number } = null;
+  // The whole shop (both pages, both ad accounts); campaign rows below only ever get main-page orders.
+  let actual: null | ({ dates: number; covered: number } & ShopTotals) = null;
   if (actualDates.length) {
     const covered = actualDates.filter((d) => uploads.has(d));
     if (covered.length) {
       const os = actualOrders.filter((o) => covered.includes(o.date));
-      const sum = (f: (o: typeof os[number]) => number) => os.reduce((n, o) => n + f(o), 0);
-      const revenue = sum((o) => o.total), cost = sum((o) => o.cost ?? 0), fees = sum((o) => orderFees(o, settings.order_fees));
       // Every day uploaded: the window's campaign spend is the ad cost (no extra Meta call). Otherwise only the uploaded days' spend.
       let ads: number | null;
       if (covered.length === actualDates.length) {
@@ -2491,12 +2491,8 @@ async function overview(env: Env, window: Window, fresh: boolean) {
         const daily = await data.dailyAll(span).catch(() => [] as Awaited<ReturnType<typeof data.dailyAll>>);
         ads = daily.length ? daily.filter((d) => covered.includes(d.date)).reduce((n, d) => n + d.spend, 0) : null;
       }
-      const gross = revenue - cost - fees;
-      actual = {
-        dates: actualDates.length, covered: covered.length, revenue, orders: os.length, units: sum((o) => o.units), cost, fees, gross,
-        ads: ads ?? 0, net: gross - (ads ?? 0),
-        organic_revenue: sum((o) => (o.match === 'none' ? o.total : 0)), organic_orders: os.filter((o) => o.match === 'none').length,
-      };
+      const [split, second] = await splitSpend(env, covered[0], covered[covered.length - 1]);
+      actual = { dates: actualDates.length, covered: covered.length, ...shopTotals(os, settings.order_fees, ads ?? 0, second, covered, split) };
       if (ads === null) actual = null; // no daily spend to set against: keep the estimate rather than a half number
     }
   }
@@ -2505,7 +2501,7 @@ async function overview(env: Env, window: Window, fresh: boolean) {
   // fees − the campaign's spend, not Meta's tags (Benz 2026-10-27: on 26 Oct Meta tagged 257 orders, Page365 had 109).
   // Orders no campaign fits ("ไม่ทราบแอด") stay out of the campaign rows; they are in the real KPI card.
   if (actual && actual.covered === actual.dates) {
-    const real = actualByCampaign(actualOrders.filter((o) => uploads.has(o.date)), settings.order_fees);
+    const real = actualByCampaign(actualOrders.filter((o) => isMain(o) && uploads.has(o.date)), settings.order_fees);
     for (const c of campaigns) {
       const r = real.get(c.id) ?? { orders: 0, revenue: 0, cost: 0, fees: 0, units: 0 };
       const p = r.revenue - r.cost - r.fees - (c.metrics?.spend ?? 0);
@@ -2657,8 +2653,14 @@ async function salesReport(env: Env, window: Window) {
   const [{ byCampaign: hoursBy, stored }, uploads] = await Promise.all([loadConversionHours(env.DB, windowDates(window)), loadUploads(env.DB, reportDates)]);
   const uploadedDates = [...uploads.keys()];
   const actual = new Map<string, ReturnType<typeof actualByCampaign>>();
+  // Bills of the other pages, so a day adds up to the shop's total (the profit page's number).
+  const others = new Map<string, Map<ShopPage, ReturnType<typeof actualByCampaign>>>();
+  const [split, second] = uploadedDates.length ? await splitSpend(env, [...uploadedDates].sort()[0], [...uploadedDates].sort().at(-1)!) : [null, null];
   if (uploadedDates.length) {
-    const all = (await loadOrders(env.DB, uploadedDates)).filter(isMain);
+    const every = await loadOrders(env.DB, uploadedDates), all = every.filter(isMain);
+    if (split?.on) for (const d of uploadedDates) if (d >= split.since) {
+      others.set(d, new Map((['second', 'unknown'] as const).map((p) => [p, actualByCampaign(every.filter((o) => o.date === d && o.page === p), settings.order_fees)])));
+    }
     for (const d of uploadedDates) actual.set(d, actualByCampaign(all.filter((o) => o.date === d), settings.order_fees));
   }
   const covered = new Set<string>();
@@ -2692,8 +2694,13 @@ async function salesReport(env: Env, window: Window) {
       rows.push(explainActual({ date, campaign_id: id, name, stage_id: cid ? campaignSettings.get(cid)?.stage_id ?? null : null }, { spend: 0, purchases: a.orders, purchase_value: a.revenue, clicks: 0 }, a));
     }
   }
+  for (const [date, pages] of others) for (const [page, by] of pages) {
+    const spend = page === 'second' ? second?.rows?.find((r) => r.date === date)?.spend ?? 0 : 0;
+    const a = by.get(null) ?? (spend ? { orders: 0, revenue: 0, goods: 0, shipping: 0, cost: 0, fees: 0, units: 0, customer: 0, exact: 0, approx: 0, cost_known: 1 } : null);
+    if (a) rows.push(explainActual({ date, campaign_id: `page-${page}`, name: page === 'second' ? 'เพจสอง (บิลและค่าแอดทั้งเพจ)' : 'บิลไม่ทราบเพจ', stage_id: null }, { spend, purchases: a.orders, purchase_value: a.revenue, clicks: 0 }, a));
+  }
   rows.sort((a, b) => b.date.localeCompare(a.date) || b.revenue - a.revenue);
-  return { window, rows, uploaded: uploadedDates, main_only: (await loadSplit(env.DB)).on, fetched_at: data.fetchedAt(), warning: data.warning() };
+  return { window, rows, uploaded: uploadedDates, second_error: split?.on && !second?.rows ? second?.error ?? 'อ่านไม่ได้' : null, fetched_at: data.fetchedAt(), warning: data.warning() };
 }
 
 /**
@@ -3023,7 +3030,7 @@ async function botErrorDays(db: D1Database, today: string): Promise<{ day: strin
 async function dailyDigest(env: Env): Promise<void> {
   await salesDigest(env, bkkDate(1));
   if (env.DISCORD_WEBHOOK_URL) {
-    const g = await loadGoal(env).catch(() => null);
+    const g = await loadGoal(env, null, 'shop').catch(() => null);
     if (g) await pushDiscord(goalText(g), env.DISCORD_WEBHOOK_URL);
   }
   await opsReport(env, bkkDate(1)).catch((err) => console.error('ops report', err));
@@ -3056,21 +3063,40 @@ async function dailySpend(env: Env, from: string, to: string): Promise<{ date: s
   return [...spend].map(([date, s]) => ({ date, spend: Math.round(s * 100) / 100 })).sort((a, b) => a.date.localeCompare(b.date));
 }
 
-/** Month-to-date real net vs the monthly goal, the MER the goal needs, and the last 7 days' real MER. */
-async function loadGoal(env: Env, wanted: string | null = null): Promise<GoalStatus> {
+/** The page split and page two's spend per day (nothing to read while the pages aren't told apart). */
+async function splitSpend(env: Env, from: string, to: string): Promise<[SplitState, SecondSpend | null]> {
+  const split = await loadSplit(env.DB);
+  return [split, split.on ? await secondPageSpend(env, from < split.since ? split.since : from, to) : null];
+}
+
+/**
+ * Month-to-date real net vs the monthly goal, the MER the goal needs, and the last 7 days' real MER.
+ * 'main' (main page only) is what the cap raise and the brain decide on. 'shop' is what people are shown: every bill
+ * and both ad accounts, as on the profit page, except mer_7d, which stays the main page's because it says whether the
+ * cap may grow.
+ */
+async function loadGoal(env: Env, wanted: string | null = null, scope: 'main' | 'shop' = 'main'): Promise<GoalStatus> {
   const last = goalLastDay(wanted, bkkDate(1));
   const { month, daysInMonth, dates } = monthDates(last);
   const last7 = Array.from({ length: 7 }, (_, i) => new Date(Date.parse(last) - i * 86400_000).toISOString().slice(0, 10));
   const all = [...new Set([...dates, ...last7])].sort();
-  const [settings, uploads, orders] = await Promise.all([loadSettings(env.DB), loadUploads(env.DB, all), loadOrders(env.DB, all).then((os) => os.filter(isMain))]);
+  const [settings, uploads, orders] = await Promise.all([loadSettings(env.DB), loadUploads(env.DB, all), loadOrders(env.DB, all)]);
   // Spend per day from one Meta call over the whole span (cached; at most 31 days).
   const rows = uploads.size ? await (await metaData(env)).data.dailyAll(`range:${all[0]}:${last}` as Window) : [];
   const spend = new Map<string, number>();
   for (const r of rows) spend.set(r.date, (spend.get(r.date) ?? 0) + r.spend);
-  const byDate = new Map<string, typeof orders>();
-  for (const o of orders) byDate.set(o.date, [...(byDate.get(o.date) ?? []), o]);
-  const net = (d: string): DayNet => dayNet(d, byDate.get(d) ?? [], settings.order_fees, spend.get(d) ?? 0);
-  return goalStatus(month, daysInMonth, dates, dates.filter((d) => uploads.has(d)).map(net), last7.filter((d) => uploads.has(d)).map(net), settings.goal);
+  const build = (os: typeof orders, spendOf: (d: string) => number) => {
+    const byDate = new Map<string, typeof orders>();
+    for (const o of os) byDate.set(o.date, [...(byDate.get(o.date) ?? []), o]);
+    const net = (d: string): DayNet => dayNet(d, byDate.get(d) ?? [], settings.order_fees, spendOf(d));
+    return goalStatus(month, daysInMonth, dates, dates.filter((d) => uploads.has(d)).map(net), last7.filter((d) => uploads.has(d)).map(net), settings.goal);
+  };
+  const main = build(orders.filter(isMain), (d) => spend.get(d) ?? 0);
+  if (scope === 'main') return main;
+  const [split, second] = await splitSpend(env, all[0], last);
+  if (!split.on) return main;
+  const two = new Map((second?.rows ?? []).map((r) => [r.date, r.spend]));
+  return { ...build(orders, (d) => (spend.get(d) ?? 0) + (two.get(d) ?? 0)), mer_7d: main.mer_7d, mer_7d_days: main.mer_7d_days, second_error: second?.rows ? null : second?.error ?? 'อ่านไม่ได้' };
 }
 
 function goalText(g: GoalStatus): string {
@@ -3080,7 +3106,8 @@ function goalText(g: GoalStatus): string {
   return [
     `🎯 **เป้ากำไร${monthTh} ${b(g.goal.monthly_net)}** · ได้แล้ว **${b(g.net)}** (${pct}%) จาก ${g.days.length} วันที่มีไฟล์${g.missing.length ? ` · ขาดไฟล์ ${g.missing.length} วัน` : ''}`,
     g.avg_net === null ? '' : `เฉลี่ยวันละ ${b(g.avg_net)} → คาดสิ้นเดือน **${b(g.projected ?? 0)}** · ต้องได้วันละ **${b(g.needed_per_day)}** ถึงจะทัน`,
-    `MER จริง 7 วัน ${g.mer_7d === null ? '– (ไฟล์ไม่ครบ)' : `**${g.mer_7d.toFixed(2)}**`} (เป้า ≥ ${g.goal.scale_mer})${g.target_revenue_per_day ? ` · ต้องขายวันละ ~${b(g.target_revenue_per_day)} ที่ MER นี้` : ''}`,
+    g.second_error ? `⚠️ ยังไม่หักค่าแอดเพจสอง (${g.second_error.slice(0, 120)})` : '',
+    `MER จริง 7 วัน${g.second_error === undefined ? '' : ' (เพจหลัก)'} ${g.mer_7d === null ? '– (ไฟล์ไม่ครบ)' : `**${g.mer_7d.toFixed(2)}**`} (เป้า ≥ ${g.goal.scale_mer})${g.target_revenue_per_day ? ` · ต้องขายวันละ ~${b(g.target_revenue_per_day)} ที่ MER นี้` : ''}`,
   ].filter(Boolean).join('\n');
 }
 
@@ -3172,13 +3199,12 @@ const thaiDay = (date: string) => new Date(`${date}T00:00:00+07:00`).toLocaleDat
 /** 10:00: yesterday's file still missing → tag the uploaders with buttons (bot), else a plain webhook note. */
 class IngestError extends Error {}
 
-/** After a bill leaves a day or changes page: credits, the day's real totals (main page only while pages are split) and the upload count. */
+/** After a bill leaves a day or changes page: credits, the day's real totals (every page) and the upload count. */
 async function refreshP365Day(env: Env, date: string) {
   const credits = await recreditDates(env.DB, [date]);
   const all = await loadOrders(env.DB, [date]);
-  const os = all.filter(isMain);
   await env.DB.batch([
-    env.DB.prepare('UPDATE actual_sales SET orders = ?, pieces = ?, revenue = ? WHERE date = ?').bind(os.length, os.reduce((n, o) => n + o.units, 0), os.reduce((n, o) => n + o.total, 0), date),
+    env.DB.prepare('UPDATE actual_sales SET orders = ?, pieces = ?, revenue = ? WHERE date = ?').bind(all.length, all.reduce((n, o) => n + o.units, 0), all.reduce((n, o) => n + o.total, 0), date),
     env.DB.prepare('UPDATE p365_uploads SET orders = ? WHERE date = ?').bind(all.length, date),
   ]);
   return credits[date] ?? null;
@@ -3223,13 +3249,12 @@ async function ingestOrders(env: Env, ctx: ExecutionContext, list: UploadedOrder
   const dateOf = new Map(orders.map((o) => [o.order_no, o.date]));
   await savePages(env.DB, (list as (UploadedOrder & Partial<BillPage>)[]).filter((o) => o.page && dateOf.has(String(o.order_no)))
     .map((o) => ({ order_no: String(o.order_no), date: dateOf.get(String(o.order_no))!, page: o.page!, opener: o.opener ?? null })));
-  const otherPage = new Set((await loadOrders(env.DB, dates)).filter((o) => !isMain(o)).map((o) => o.order_no));
   const credits = await recreditDates(env.DB, dates);
   // The day's real totals, so the actual-vs-Meta comparison fills itself in.
   const now = new Date().toISOString();
   const note = by === AUTO_BY ? 'ดึงจาก Page365 เอง' : 'จากไฟล์ Page365';
   await env.DB.batch(dates.map((d) => {
-    const os = orders.filter((o) => o.date === d && !otherPage.has(o.order_no));
+    const os = orders.filter((o) => o.date === d);
     return env.DB.prepare(`INSERT INTO actual_sales (date, orders, pieces, revenue, note, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(date) DO UPDATE SET orders = excluded.orders, pieces = excluded.pieces, revenue = excluded.revenue, note = excluded.note, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
       .bind(d, os.length, os.reduce((n, o) => n + o.units, 0), os.reduce((n, o) => n + o.total, 0), note, by, now);
@@ -3371,15 +3396,11 @@ async function uploadReminder(env: Env): Promise<void> {
 async function salesDigest(env: Env, date: string, remindIfMissing = false): Promise<void> {
   if (!env.DISCORD_WEBHOOK_URL) return;
   const thai = new Date(`${date}T00:00:00+07:00`).toLocaleDateString('th-TH', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Bangkok' });
-  const [uploads, all, settings] = await Promise.all([loadUploads(env.DB, [date]), loadOrders(env.DB, [date]), loadSettings(env.DB)]);
-  const orders = all.filter(isMain);
+  const [uploads, orders, settings, [split, second]] = await Promise.all([loadUploads(env.DB, [date]), loadOrders(env.DB, [date]), loadSettings(env.DB), splitSpend(env, date, date)]);
   if (!uploads.has(date)) {
     if (remindIfMissing) await pushDiscord(`📂 **${thai}** ยังไม่มีไฟล์ Page365 — เคน export ของเมื่อวานแล้วอัปโหลดที่หน้ายอดขายรายวันด้วยครับ`, env.DISCORD_WEBHOOK_URL);
     return;
   }
-  const n = (f: (o: typeof orders[number]) => number) => orders.reduce((t, o) => t + f(o), 0);
-  const revenue = n((o) => o.total), cost = n((o) => o.cost ?? 0), fees = n((o) => orderFees(o, settings.order_fees));
-  const organic = orders.filter((o) => o.match === 'none');
   // Spend for that day. Meta (development tier) sometimes refuses a call; the message used to drop the ad cost
   // silently then, so the net looked missing. Now: yesterday direct, else the cached 30-day series, else say so.
   let ads: number | null = null;
@@ -3388,17 +3409,18 @@ async function salesDigest(env: Env, date: string, remindIfMissing = false): Pro
   if (date === bkkDate(1)) ads = await metaFor(env).dailyCampaignInsights('yesterday').then(spendOf).catch((err) => { adsError = String(err?.message ?? err); return null; });
   if (ads === null) ads = await metaData(env).then((m) => m.data.dailyAll('last_30d')).then(spendOf).catch((err) => { adsError = String(err?.message ?? err); return null; });
   const b = (x: number) => Math.round(x).toLocaleString('th-TH');
-  const gross = revenue - cost - fees;
+  const t = shopTotals(orders, settings.order_fees, ads ?? 0, second, [date], split);
+  const { revenue, cost, fees, gross } = t, spent = ads === null ? null : t.ads, mainOrders = orders.filter(isMain).length;
   const lines = [
     `📊 **ของจริง ${thai}** (Page365 ${orders.length} ออเดอร์)`,
     `ยอดขาย ${b(revenue)} · ทุนสินค้า ${b(cost)} (${revenue ? Math.round((cost / revenue) * 100) : 0}%) · ค่าใช้จ่ายต่อออเดอร์ ${b(fees)}`,
-    `กำไรขั้นต้น **${b(gross)}**${ads === null ? '' : ` · ค่าแอด ${b(ads)} (${revenue ? Math.round((ads / revenue) * 100) : 0}% ของยอด) · กำไรสุทธิ **${b(gross - ads)}** · MER ${ads ? (revenue / ads).toFixed(2) : '–'}`}`,
+    `กำไรขั้นต้น **${b(gross)}**${spent === null ? '' : ` · ค่าแอด ${b(spent)} (${revenue ? Math.round((spent / revenue) * 100) : 0}% ของยอด) · กำไรสุทธิ **${b(gross - spent)}** · MER ${spent ? (revenue / spent).toFixed(2) : '–'}`}`,
     ...(ads === null ? [`⚠️ ยังไม่หักค่าแอด — ดึงค่าแอดของวันนี้จาก Meta ไม่ได้${adsError ? ` (${adsError.slice(0, 120)})` : ' (Meta ยังไม่มีตัวเลขวันนั้น)'} · ดูกำไรสุทธิที่หน้ายอดขายรายวันแทนค่ะ`] : []),
-    `ไม่ใช่แอด ${organic.length} ออเดอร์ ${b(n((o) => (o.match === 'none' ? o.total : 0)))} (${orders.length ? Math.round((organic.length / orders.length) * 100) : 0}%) · จับคู่แอดได้ ${orders.length - organic.length}/${orders.length}`,
+    ...(t.ads_second_error ? [`⚠️ ยังไม่หักค่าแอดเพจสอง (${t.ads_second_error.slice(0, 120)})`] : []),
+    `ไม่ใช่แอด ${t.organic_orders} ออเดอร์ ${b(t.organic_revenue)} · จับคู่แอดได้ ${mainOrders - t.organic_orders}/${mainOrders}${split.on ? ' บิลเพจหลัก' : ''}`,
   ];
-  // The numbers above are the main page's; the others are named so nobody thinks they went missing.
-  const pageLine = (['second', 'unknown'] as const).map((p) => all.filter((o) => o.page === p)).map((os, i) => os.length ? `${i ? 'ไม่ทราบเพจ' : 'เพจสอง'} ${os.length} บิล ${b(os.reduce((t, o) => t + o.total, 0))}` : '').filter(Boolean).join(' · ');
-  if (pageLine) lines.push(`📄 ข้างบนนับเฉพาะเพจหลัก · ${pageLine} · เลือกเพจได้ที่หน้ายอดขาย (/catalog/sales)`);
+  // The totals above are the whole shop's; this is what each page brought in.
+  if (t.pages?.some((p) => p.page !== 'main' && p.orders)) lines.push(`📄 ${pagesLine(t.pages)} · เลือกเพจได้ที่หน้ายอดขาย (/catalog/sales)`);
   const repeat = await loadRepeat(env.DB, date).catch((err) => { console.error('repeat buyers', err); return null; });
   if (repeat) lines.push(repeatLine(repeat));
   // Bills the system kept out of this day by itself (duplicates, impossible prices), so someone checks them in Page365.

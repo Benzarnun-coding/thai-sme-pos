@@ -54,6 +54,8 @@ export interface GoalStatus {
   multi_share: number | null;
   multi_share_7d: number | null;
   units_per_order: number | null;
+  /** Shown goal only: why page two's ad spend is missing from it (null = it is in) */
+  second_error?: string | null;
   /** The month in 7-day blocks (1–7, 8–14, …): what each block should earn and what the uploaded days did */
   weeks: GoalWeek[];
 }

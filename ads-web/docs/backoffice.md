@@ -156,7 +156,8 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
 
 ## Profit `/catalog/profit`
 
-- Per channel and per product: revenue − fees − catalog cost − ads (`GET /api/profit`).
+- Per channel and per product: revenue − fees − cost − ads (`GET /api/profit`). A Facebook bill's cost is Page365's own (split over its
+  products by catalog ทุน), so the total equals the overview's to the baht (Benz 2026-12-25); marketplaces use the catalog ทุน.
 - Facebook: Page365 orders with `settings.order_fees`; ads = Meta spend only on days that have a Page365 file.
 - TikTok / Shopee / Lazada: the platform's own order or income export, uploaded on this page. Read in the browser
   (`web/src/money.ts`): header row found under title rows; columns guessed (order no., amount gross or net of fees,
@@ -175,7 +176,9 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
 - Stored in `p365_order_pages`, apart from `p365_orders`: a re-fetch or a new file never touches `manual_page`. Key = number + day.
 - Switch: `meta_capi` `page_split`, owner only, button at the bottom of `/catalog/sales`; ships off (off = every bill is main,
   as before). Counts from 15 Dec 2026. Turning it either way credits every day since then again.
-- On: only main bills are credited to ads and feed the rules, break-evens, goal, overview, post ideas and Meta purchases.
+- On: only main bills are credited to ads and feed the rules, break-evens, cap raise (goal `mer_7d`), brain, post ideas and Meta purchases.
+- Money people are shown is always the whole shop, both ad accounts, with the pages named under it (Benz 2026-12-25; `worker/shopTotals.ts`):
+  overview cards, goal card, daily sales (rows `page-second` / `page-unknown`), profit page and the Discord numbers. Don't show a main-only total.
   An unknown bill lowers a day's credited share (the rules' 80% check); page two's bills don't.
 - Page two's spend: `secondPageSpend`, one GET at account level, daily rows checked against the total; unreadable =
   red warning and `null`, never 0. That account is never written to (a test holds this).
