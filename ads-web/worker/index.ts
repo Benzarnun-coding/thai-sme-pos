@@ -37,6 +37,7 @@ import { parseRange, salesData } from './sales.ts';
 import { pagesLine, pageTotals, shopTotals, type ShopTotals } from './shopTotals.ts';
 import { fillItems } from './fillItems.ts';
 import { refreshBill } from './refreshBill.ts';
+import { setBillTotal } from './billDiscount.ts';
 import { choosePage, fillPages, isMain, loadSplit, pageBills, PAGES, recordKnownMain, savePages, secondCampaigns, secondPageSpend, setSplit, signStep, type BillPage, type SecondSpend, type ShopPage, type SplitState } from './pageSplit.ts';
 import { listImportMaps, profitData, saveImportMap, saveMpOrders, validateMpOrders } from './mpOrders.ts';
 import { opsFacts, opsText } from './opsDigest.ts';
@@ -1205,6 +1206,21 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     if (!r) throw new BadRequest(`ไม่มีบิล #${no} ในระบบ`);
     if (r.saved) await audit(env.DB, user, 'p365.refresh_bill', no, { before: r.before, after: r.after });
     return json(r);
+  }
+  // One bill's discount corrected in Page365 itself (billDiscount.ts): shows the change; writes only with {apply: true, from: <total seen>}.
+  if (path === '/api/p365/bill-discount' && method === 'POST') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    const input = await body();
+    const no = String(input?.order_no ?? '').replace(/^#/, '').trim();
+    const to = Number(input?.total);
+    if (!/^\d{1,12}$/.test(no)) throw new BadRequest('ใส่เลขบิล Page365 (ตัวเลข)');
+    if (!Number.isInteger(to) || to <= 0) throw new BadRequest('ใส่ยอดใหม่เป็นจำนวนเต็ม');
+    try {
+      const r = await setBillTotal((p, init) => p365Call(env, p, init), no, to, { apply: input?.apply === true, from: input?.from == null ? null : Number(input.from) });
+      if (!r) throw new BadRequest(`ไม่พบบิล #${no} ใน Page365`);
+      if (r.saved) await audit(env.DB, user, 'p365.bill_discount', no, { before: r.before, after: r.after, stage: r.stage });
+      return json(r);
+    } catch (err) { if (err instanceof P365Error) throw new BadRequest(err.message); throw err; }
   }
   if (path === '/api/page-split/bill' && method === 'PUT') {
     const input = await body();

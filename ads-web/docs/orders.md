@@ -187,3 +187,7 @@ refusals 27 Oct–21 Dec).
 ## A bill whose amount changed after it was read (Benz 2026-12-25; `worker/refreshBill.ts`)
 
 `POST /api/p365/refresh-bill` `{order_no, apply}` (owner only) reads one bill again from Page365 and shows before → after; `apply: true` saves its amount, items and cost and the day's totals. Customer, campaign credit and page stay. Refused when an item code or a cost can't be read, or the bill is no longer a sale. First use: #39640, 50 → 299.
+
+## A forgotten promo discount on a bill (Benz 2026-12-25; `worker/billDiscount.ts`)
+
+`POST /api/p365/bill-discount` `{order_no, total, apply, from}` (owner only) shows a Page365 bill and the discount that would bring it to `total`; `apply: true` with `from` = the total just shown writes it to Page365 and reads it back. Only the discount changes. Refused once shipped, voided or expired. Run by hand, one bill at a time; then `refresh-bill` updates our books. Audit action `p365.bill_discount`.
