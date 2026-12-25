@@ -9,11 +9,24 @@ const OPEN = new Set(['draft', 'unpaid', 'transferred', 'paid']);
 export interface DiscountChange {
   order_no: string; stage: string; customer_name: string | null; cod: boolean; shipping: number; items: string[];
   before: { total: number; discount: number }; after: { total: number; discount: number }; why: string | null; saved: boolean;
+  contact: ReturnType<typeof contact>;
 }
 
 const lines = (o: P365Order) => o.items.map((i) => `${i.variant?.code ?? i.name}×${i.quantity}@${Number(i.price)}`).sort();
 /** Everything that must be the same after the write. */
-const rest = (o: P365Order) => JSON.stringify([o.stage, o.cod, Number(o.shipping_cost ?? 0), o.customer_name, o.customer_phone, o.customer_address, o.structural_address, lines(o)]);
+const FIELDS = ['stage', 'cod', 'shipping_cost', 'customer_name', 'customer_phone', 'customer_address', 'structural_address', 'items'] as const;
+const value = (o: P365Order, f: (typeof FIELDS)[number]) => {
+  if (f === 'items') return lines(o).join(',');
+  if (f === 'shipping_cost') return String(Number(o.shipping_cost ?? 0));
+  if (f === 'structural_address') { const a = o.structural_address; return a ? [a.street, a.subdistrict, a.district, a.province, a.postal_code].map((x) => x ?? '').join('|') : ''; }
+  return String(o[f] ?? '');
+};
+/** Whether the parcel can still be addressed, without showing the customer's details. */
+const contact = (o: P365Order) => {
+  const a = o.structural_address, text = o.customer_address ?? '';
+  const parts = [a?.street, a?.subdistrict, a?.district, a?.province, a?.postal_code];
+  return { phone_digits: (o.customer_phone ?? '').replace(/\D/g, '').length, address_length: text.length, structural: parts.map((x) => (x ?? '').length), in_address: parts.map((x) => !!x && text.includes(x)) };
+};
 
 /** `from` = the total the person saw; a bill changed since then isn't written. */
 export async function setBillTotal(call: Call, no: string, to: number, { apply = false, from = null as number | null } = {}): Promise<DiscountChange | null> {
@@ -25,7 +38,7 @@ export async function setBillTotal(call: Call, no: string, to: number, { apply =
   const shipping = Number(o.shipping_cost ?? 0), total = Number(o.total), discount = goods + shipping - to;
   const out: DiscountChange = {
     order_no: no, stage: o.stage, customer_name: o.customer_name, cod: o.cod, shipping, items: lines(o),
-    before: { total, discount: Number(o.discount ?? 0) }, after: { total: to, discount }, why: null, saved: false,
+    before: { total, discount: Number(o.discount ?? 0) }, after: { total: to, discount }, why: null, saved: false, contact: contact(o),
   };
   const stop = (why: string) => ({ ...out, why });
   if (!OPEN.has(o.stage)) return stop(`บิลอยู่ขั้น "${o.stage}" แล้ว — แก้ไม่ได้`);
@@ -38,8 +51,9 @@ export async function setBillTotal(call: Call, no: string, to: number, { apply =
   const items = o.items.map((i) => ({ id: i.id, name: i.name, note: i.note, price: i.price, quantity: i.quantity, product_id: i.variant!.id }));
   await call(`orders/${o.id}.json`, { method: 'PUT', body: { order: { stage: o.stage, discount }, order_items: items } });
   const back = await call<P365Order>(`orders/${o.id}.json`);
-  if (Number(back.total) !== to || rest(back) !== rest(o)) {
-    throw new P365Error(`บันทึกแล้วแต่อ่านกลับไม่ตรง: บิล #${no} ยอด ${back.total} ขั้น ${back.stage} — เปิดดูใน Page365`, 'check');
+  const moved = FIELDS.filter((f) => value(back, f) !== value(o, f));
+  if (Number(back.total) !== to || moved.length) {
+    throw new P365Error(`บันทึกแล้วแต่อ่านกลับไม่ตรง: บิล #${no} ยอด ${back.total} ขั้น ${back.stage}${moved.length ? ` ช่องที่เปลี่ยน: ${moved.join(', ')}` : ''} — เปิดดูใน Page365`, 'check');
   }
   return { ...out, saved: true };
 }

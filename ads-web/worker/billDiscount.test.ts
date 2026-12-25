@@ -35,3 +35,14 @@ test('refused: shipped bills, totals above the list price, sums that do not add 
   await assert.rejects(setBillTotal(shop({}, true).call, '41', 599, { apply: true, from: 1157 }), /อ่านกลับไม่ตรง/);
   assert.equal(await setBillTotal(shop().call, '77', 599), null);
 });
+
+test('the read-back names the field that moved; key order in the address is not a change', async () => {
+  const addr = { street: '1', subdistrict: 'a', district: 'b', province: 'c', postal_code: '10000' };
+  for (const [after, want] of [[{ structural_address: { postal_code: '10000', province: 'c', district: 'b', subdistrict: 'a', street: '1' } }, null], [{ customer_phone: '9' }, /customer_phone/]] as const) {
+    const s = shop({ structural_address: addr });
+    let wrote = false;
+    const call = async <T>(p: string, init?: any): Promise<T> => { const r = await s.call<any>(p, init); if (init) wrote = true; return (wrote && r?.items ? { ...r, ...after } : r) as T; };
+    const run = setBillTotal(call, '41', 599, { apply: true, from: 1157 });
+    if (want) await assert.rejects(run, want); else assert.equal((await run)!.saved, true);
+  }
+});
