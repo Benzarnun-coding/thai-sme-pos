@@ -171,7 +171,8 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
 ## Two Facebook pages in one Page365 shop (Benz 2026-12-23; `worker/pageSplit.ts`, migration 0086)
 
 - Main page = ad account PkJeans; page two (Stm Shop) = PKjeans2 (`META_AD_ACCOUNT_ID_2`). Both open bills in the same Page365 shop.
-- A bill is **second** when staff wrote page two's sign on it: `P2` or `STM` as its own word in any text of the bill (`signOf`;
+- A bill is **second** when staff wrote page two's sign on it: `P2` or `STM` as its own word in any text of the bill (`signOf`; in practice
+  the customer's channel `customer_origin` = "P2STM Shop", or STM in the name;
   not products, addresses or links; Benz 2026-12-25) or a person says so; else **main** when Page365 has a Messenger customer on it
   (`customer_fbid`; only the main page is connected), otherwise **unknown**. An empty `name_hash`, or who opened the bill, proves nothing.
 - Stored in `p365_order_pages`, apart from `p365_orders`: a re-fetch or a new file never touches `manual_page`. Key = number + day.

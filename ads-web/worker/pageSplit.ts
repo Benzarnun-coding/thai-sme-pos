@@ -1,6 +1,6 @@
 // Two Facebook pages, one Page365 shop (Benz 2026-12-23): which page each bill belongs to.
 //
-//   second  – staff wrote page two's sign on the bill: "P2" or "STM" as a word of its own (Benz 2026-12-25), or a person
+//   second  – staff wrote page two's sign on the bill: "P2", "STM" or "P2STM" as a word of its own (Benz 2026-12-25), or a person
 //             says so on /catalog/sales. The sign wins over a customer id.
 //   main    – the bill carries a Messenger customer id (customer_fbid). Only the main page is connected to Page365,
 //             so that id can only come from there.
@@ -30,16 +30,16 @@ export async function setSplit(db: D1Database, on: boolean): Promise<SplitState>
   return { on, since: SPLIT_SINCE };
 }
 
-const SIGN = /(?:^|[^A-Za-z0-9])(P2|STM)(?![A-Za-z0-9])/i;
+const SIGN = /(?:^|[^A-Za-z0-9])(P2[\s-]?STM|P2|STM)(?![A-Za-z0-9])/i;
 /** Never read for the sign: products (their own codes), addresses (a building can be called P2), links, chat text. */
 const NOT_SIGNED = /^(items|user|shipping_options)$|address|url|link|image|photo|slip/i;
 
 /**
- * Page two's sign on a bill and the field it was found in ("customer_name"), or null. Any short text of the bill counts
- * (name, note, tags), because staff may write it in one or the other.
+ * Page two's sign on a bill and the field it was found in, or null. In real bills (Dec 2026) it is the customer's channel,
+ * `customer_origin` "P2STM Shop", or STM in the customer's name; any other short text of the bill (note, tags) counts too.
  */
-export function signOf(d: unknown, path = ''): { sign: 'P2' | 'STM'; field: string } | null {
-  if (typeof d === 'string') { const m = d.length <= 300 ? SIGN.exec(d) : null; return m ? { sign: m[1].toUpperCase() as 'P2' | 'STM', field: path } : null; }
+export function signOf(d: unknown, path = ''): { sign: string; field: string } | null {
+  if (typeof d === 'string') { const m = d.length <= 300 ? SIGN.exec(d) : null; return m ? { sign: m[1].toUpperCase(), field: path } : null; }
   if (!d || typeof d !== 'object') return null;
   for (const [k, v] of Object.entries(d)) {
     if (!Array.isArray(d) && NOT_SIGNED.test(k)) continue;
@@ -47,18 +47,6 @@ export function signOf(d: unknown, path = ''): { sign: 'P2' | 'STM'; field: stri
     if (hit) return hit;
   }
   return null;
-}
-
-/** Letters and digits blanked out (ก, x, 9), so a customer's name or address never leaves with a hint. */
-const mask = (s: string) => s.replace(/[\u0E00-\u0E7F]/g, 'ก').replace(/[A-Za-z]/g, (c) => (/[pstm]/i.test(c) ? c : 'x')).replace(/[013-9]/g, '9');
-/**
- * For a bill without the sign: every place, skipped fields included, with something like it ("P.2", "เพจ 2", "P2" inside
- * a longer word), as field + a few masked characters around it. To see how staff really write it.
- */
-export function nearSigns(d: unknown, path = ''): string[] {
-  if (typeof d === 'string') { const m = /p[\s.\-_#]*2|s[\s.]*t[\s.]*m|เพจ/i.exec(d); return m ? [`${path}: ${mask(d.slice(Math.max(0, m.index - 6), m.index + 10))}`] : []; }
-  if (!d || typeof d !== 'object') return [];
-  return Object.entries(d).filter(([k]) => Array.isArray(d) || !/url|link|image|photo|slip|created|updated/i.test(k)).flatMap(([k, v]) => nearSigns(v, Array.isArray(d) ? path : path ? `${path}.${k}` : k)).slice(0, 8);
 }
 
 /** The page of a bill as Page365 returns it. */
@@ -174,7 +162,7 @@ export async function fillPages(db: D1Database, get: Get, autoBy: string, budget
 }
 
 export interface SignHit { order_no: string; date: string; sign: string; field: string; was: ShopPage }
-export interface SignStep { page: number; next: number | null; checked: number; read: number; hits: SignHit[]; saved: number; near: { order_no: string; date: string; near: string[] }[] }
+export interface SignStep { page: number; next: number | null; checked: number; read: number; hits: SignHit[]; saved: number; fields: string[] }
 
 /**
  * Bills already in the books that carry page two's sign (reads Page365 only): one page of the bill list per call, and the
@@ -185,7 +173,7 @@ export async function signStep(db: D1Database, get: Get, page: number, { apply =
   const { results } = await db.prepare(`SELECT o.order_no, o.date, p.auto_page, p.manual_page FROM p365_orders o ${PAGE_JOIN}
     WHERE o.date >= ?1 AND o.order_no IN (SELECT CAST(value AS TEXT) FROM json_each(?2))`).bind(SPLIT_SINCE, JSON.stringify(orders.map((o) => o.no))).all<{ order_no: string; date: string; auto_page: string | null; manual_page: string | null }>();
   const known = new Map(results.map((r) => [`${r.order_no}|${r.date}`, r]));
-  const hits: SignHit[] = [], near: SignStep['near'] = [];
+  const hits: SignHit[] = [], fields = new Set<string>();
   let read = 0;
   for (const o of orders) {
     const row = known.get(`${o.no}|${bkkDay(o.created_at)}`);
@@ -194,14 +182,14 @@ export async function signStep(db: D1Database, get: Get, page: number, { apply =
     if (!hit && row.auto_page !== 'main' && read < budget) {
       const d = await get<Record<string, unknown> | null>(`orders/${o.id}.json`);
       read++;
+      for (const k of Object.keys(d ?? {})) fields.add(k);
       hit = signOf(d);
-      if (!hit) near.push({ order_no: row.order_no, date: row.date, near: nearSigns(d) });
     }
     if (hit) hits.push({ order_no: row.order_no, date: row.date, ...hit, was: ((row.manual_page ?? row.auto_page) as ShopPage | null) ?? 'unknown' });
   }
   if (apply) await savePages(db, hits.map((h) => ({ order_no: h.order_no, date: h.date, page: 'second', opener: null })));
   const end = !orders.length || orders.every((o) => bkkDay(o.created_at) < SPLIT_SINCE);
-  return { page, next: end ? null : page + 1, checked: known.size, read, hits, saved: apply ? hits.length : 0, near };
+  return { page, next: end ? null : page + 1, checked: known.size, read, hits, saved: apply ? hits.length : 0, fields: [...fields] };
 }
 
 // ---- page two's ad spend: read only ----

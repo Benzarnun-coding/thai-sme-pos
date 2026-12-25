@@ -10,7 +10,7 @@ import { notMainPage } from './metaPurchases.ts';
 import { profitData } from './mpOrders.ts';
 import { loadOrders, recreditDates, saveOrders, type StoredOrder } from './p365.ts';
 import { AUTO_BY, toUploaded, type DetailOrder } from './p365Fetch.ts';
-import { choosePage, effectivePage, fillPages, isMain, pageBills, recordKnownMain, savePages, secondCampaigns, secondPageSpend, setSplit, nearSigns, signOf, signStep, SPLIT_SINCE } from './pageSplit.ts';
+import { choosePage, effectivePage, fillPages, isMain, pageBills, recordKnownMain, savePages, secondCampaigns, secondPageSpend, setSplit, signOf, signStep, SPLIT_SINCE } from './pageSplit.ts';
 import { salesData } from './sales.ts';
 import { sqliteD1 } from './sqliteD1.ts';
 
@@ -183,6 +183,7 @@ test('profit and sales views: main, second, both; unreadable spend is flagged, n
 test("page two's sign: P2 or STM as its own word anywhere staff write, never from products, addresses or longer words", () => {
   for (const name of ['P2 สมชาย', 'P2-0674 สมชาย', 'สมชาย (stm)', 'STM/สมชาย', 'P2สมชาย']) assert.equal(signOf({ customer_name: name })?.field, 'customer_name', name);
   assert.deepEqual(signOf({ note: null, tags: [{ name: 'STM' }] }), { sign: 'STM', field: 'tags.name' });
+  assert.deepEqual(signOf({ customer_name: 'ก', customer_origin: 'P2STM Shop' }), { sign: 'P2STM', field: 'customer_origin' });
   for (const d of [{ customer_name: 'PP-0674 สมชาย' }, { customer_name: 'P22' }, { customer_name: 'XP2' }, { customer_name: 'STMX' }, { customer_address: 'ตึก P2' }, { structural_address: { street: 'P2' } },
     { items: [{ name: 'P2', variant: { code: 'STM-PK-30' } }] }, { user: { name: 'STM' } }, { slip_url: 'https://x/P2/1.jpg' }, null]) assert.equal(signOf(d), null, JSON.stringify(d));
   const d: DetailOrder = { id: 1, no: 5, stage: 'paid', created_at: `${DAY}T10:00:00+07:00`, total: 1, items: [], customer_fbid: 'P1' };
@@ -222,8 +223,4 @@ test("page two's campaigns: Meta's purchases once, GET only, an error instead of
   const two = (v: string) => [{ action_type: 'omni_purchase', value: v }, { action_type: 'purchase', value: v }];
   body = { data: [{ date_start: DAY, campaign_id: '7', campaign_name: 'A', spend: '100', actions: two('2'), action_values: two('900') }, { date_start: DAY, campaign_id: '8', campaign_name: 'B', spend: '0' }] };
   assert.deepEqual((await secondCampaigns(env, DAY, DAY)).rows, [{ id: '7', name: 'A', spend: 100, purchases: 2, purchase_value: 900 }]);
-});
-
-test('near signs: where something like the sign is written, without the customer\'s name or address', () => {
-  assert.deepEqual(nearSigns({ customer_name: 'สมชาย P.2', structural_address: { street: '15 ตึก P2 ชั้น 4' }, note: 'ok' }), ['customer_name: กกกกก P.2', 'structural_address.street: 9 กกก P2 กกกก 9']);
 });
