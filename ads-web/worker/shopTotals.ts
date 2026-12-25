@@ -42,6 +42,13 @@ export function shopTotals(orders: StoredOrder[], fees: OrderFees, adsMain: numb
   };
 }
 
+/** Each page's own board: its bills less its own ad account. The three add up to shopTotals; unknown bills have no ads. */
+export function pageTotals(orders: StoredOrder[], fees: OrderFees, adsMain: number, second: SecondSpend | null, days: string[], split: SplitState): Record<ShopPage, ShopTotals> | null {
+  if (!split.on) return null;
+  const of = (page: ShopPage, ads: number, two: SecondSpend | null) => shopTotals(orders.filter((o) => (o.page ?? 'main') === page), fees, ads, two, days, split);
+  return { main: of('main', adsMain, null), second: of('second', 0, second), unknown: of('unknown', 0, null) };
+}
+
 /** "เพจหลัก 193 บิล 98,701 · ไม่ทราบเพจ 16 บิล 9,299" (only pages that have bills). */
 export const pagesLine = (pages: PagePart[] | null): string =>
   (pages ?? []).filter((p) => p.orders).map((p) => `${PAGE_LABEL[p.page]} ${p.orders} บิล ${Math.round(p.revenue).toLocaleString('th-TH')}`).join(' · ');

@@ -120,9 +120,14 @@ export interface CampaignView extends EntityView {
 
 export interface Guardrails { max_change_pct_per_run: number; min_daily_budget: number; max_daily_budget: number; max_total_daily_budget: number; start_daily_budget?: number; winner_max_daily_budget?: number; increase_gap_hours?: number; free_increase_below?: number; brake_yesterday?: 'off' | 'dry' | 'on'; breakeven_source?: 'catalog' | 'orders'; morning_wait?: boolean }
 
-export interface OverviewActual { dates: number; covered: number; revenue: number; orders: number; units: number; cost: number; fees: number; gross: number; ads: number; net: number; organic_revenue: number; organic_orders: number;
+export interface PageTotals { revenue: number; orders: number; units: number; cost: number; fees: number; gross: number; ads: number; net: number; organic_revenue: number; organic_orders: number;
   /** The same totals split by Facebook page (null = pages aren't split); ads_second null = page two's ad spend couldn't be read */
   pages: { page: ShopPage; orders: number; revenue: number }[] | null; ads_main: number; ads_second: number | null; ads_second_error: string | null }
+/** `by_page` = each page's own board (worker/shopTotals.ts pageTotals); the three add up to the totals here. null = pages aren't split */
+export interface OverviewActual extends PageTotals { dates: number; covered: number; by_page: Record<ShopPage, PageTotals> | null }
+/** Page two's ad account over the window, from the day the pages were split (GET /api/page-two); campaigns null = couldn't be read */
+export interface PageTwo extends SplitState { from: string; to: string; campaigns: { id: string; name: string; spend: number; purchases: number; purchase_value: number }[] | null; error: string | null }
+export interface SignStep { page: number; next: number | null; checked: number; read: number; saved: number; fields: string[]; hits: { order_no: string; date: string; sign: string; field: string; was: ShopPage }[] }
 
 export interface Overview {
   account: string;
@@ -466,6 +471,8 @@ export const api = {
   p365LateSwitch: (on: boolean) => call<{ on: boolean }>('PUT', '/api/p365/late', { on }),
   p365LateDry: (restart: boolean) => call<LateJob>('POST', '/api/p365/late', { restart }),
   pageSplit: (from: string, to: string) => call<SplitState & { bills: PageBill[] }>('GET', `/api/page-split?from=${from}&to=${to}`),
+  pageTwo: (window: Window) => call<PageTwo>('GET', `/api/page-two?window=${window}`),
+  pageSigns: (page: number, apply: boolean) => call<SignStep>('POST', '/api/page-split/signs', { page, apply }),
   pageSplitSwitch: (on: boolean) => call<SplitState & { dates: string[] }>('PUT', '/api/page-split', { on }),
   pageSplitRecredit: (date: string) => call<{ date: string }>('POST', '/api/page-split/recredit', { date }),
   choosePage: (order_no: string, page: ShopPage | null) => call<{ ok: true }>('PUT', '/api/page-split/bill', { order_no, page }),

@@ -10,7 +10,7 @@ import { notMainPage } from './metaPurchases.ts';
 import { profitData } from './mpOrders.ts';
 import { loadOrders, recreditDates, saveOrders, type StoredOrder } from './p365.ts';
 import { AUTO_BY, toUploaded, type DetailOrder } from './p365Fetch.ts';
-import { choosePage, effectivePage, fillPages, isMain, pageBills, recordKnownMain, savePages, secondPageSpend, setSplit, SPLIT_SINCE } from './pageSplit.ts';
+import { choosePage, effectivePage, fillPages, isMain, pageBills, recordKnownMain, savePages, secondCampaigns, secondPageSpend, setSplit, signOf, signStep, SPLIT_SINCE } from './pageSplit.ts';
 import { salesData } from './sales.ts';
 import { sqliteD1 } from './sqliteD1.ts';
 
@@ -178,4 +178,48 @@ test('profit and sales views: main, second, both; unreadable spend is flagged, n
   assert.equal(salesView(s, 'main').page365.reduce((t: number, r: any) => t + r.qty, 0), 1);
   await setSplit(d1, false);
   assert.deepEqual((await salesData(d1, DAY, DAY)).page365Orders.map((o) => [o.orders, o.total]), [[3, 1648]]);
+});
+
+test("page two's sign: P2 or STM as its own word anywhere staff write, never from products, addresses or longer words", () => {
+  for (const name of ['P2 สมชาย', 'P2-0674 สมชาย', 'สมชาย (stm)', 'STM/สมชาย', 'P2สมชาย']) assert.equal(signOf({ customer_name: name })?.field, 'customer_name', name);
+  assert.deepEqual(signOf({ note: null, tags: [{ name: 'STM' }] }), { sign: 'STM', field: 'tags.name' });
+  for (const d of [{ customer_name: 'PP-0674 สมชาย' }, { customer_name: 'P22' }, { customer_name: 'XP2' }, { customer_name: 'STMX' }, { customer_address: 'ตึก P2' }, { structural_address: { street: 'P2' } },
+    { items: [{ name: 'P2', variant: { code: 'STM-PK-30' } }] }, { user: { name: 'STM' } }, { slip_url: 'https://x/P2/1.jpg' }, null]) assert.equal(signOf(d), null, JSON.stringify(d));
+  const d: DetailOrder = { id: 1, no: 5, stage: 'paid', created_at: `${DAY}T10:00:00+07:00`, total: 1, items: [], customer_fbid: 'P1' };
+  assert.equal(toUploaded({ ...d, customer_name: 'P2 สมชาย' } as DetailOrder).page, 'second', 'the sign wins over a customer id');
+});
+
+test('signs on stored bills: a dry run saves nothing; saved, the bill counts as page two and never goes to Meta; a choice by hand stays', async () => {
+  const { d1 } = await shop();
+  await recordKnownMain(d1, AUTO_BY);
+  await setSplit(d1, true);
+  await choosePage(d1, '9', 'main', 'benz');
+  const calls: string[] = [];
+  const get = async <T>(path: string) => {
+    calls.push(path);
+    if (path === 'orders.json?page=1') return { orders: [1, 9, 40906].map((no) => ({ id: no, no, created_at: `${DAY}T10:15:00+07:00`, ...(no === 1 ? { customer_name: 'STM ก' } : {}) })) } as T;
+    if (path.startsWith('orders.json')) return { orders: [] } as T;
+    return { customer_name: 'P2 ข' } as T;
+  };
+  const dry = await signStep(d1, get, 1);
+  assert.deepEqual([dry.hits.map((h) => [h.order_no, h.was]), dry.saved, dry.next], [[['1', 'main'], ['9', 'main'], ['40906', 'second']], 0, 2]);
+  const page = async (no: string) => (await loadOrders(d1, [DAY])).find((o) => o.order_no === no)!.page;
+  assert.equal(await page('1'), 'main');
+  await signStep(d1, get, 1, { apply: true });
+  assert.deepEqual([await page('1'), await page('9')], ['second', 'main']);
+  assert.equal(await notMainPage(d1, 1, `${DAY}T10:15:00+07:00`), true);
+  assert.equal(await notMainPage(d1, 777, `${DAY}T10:15:00+07:00`, { customer_name: 'STM ค' }), true, 'not in the books yet');
+  assert.equal((await signStep(d1, get, 2)).next, null);
+  assert.ok(calls.every((c) => /^orders(\.json\?page=\d+|\/\d+\.json)$/.test(c)));
+});
+
+test("page two's campaigns: Meta's purchases once, GET only, an error instead of an empty list", async (t) => {
+  const { d1 } = await shop();
+  const env = { DB: d1, META_ACCESS_TOKEN: 't', META_AD_ACCOUNT_ID_2: 'act_2' };
+  let body: unknown = { error: { message: 'no' } };
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify(body)));
+  assert.deepEqual(await secondCampaigns(env, DAY, DAY), { rows: null, error: 'no' });
+  const two = (v: string) => [{ action_type: 'omni_purchase', value: v }, { action_type: 'purchase', value: v }];
+  body = { data: [{ date_start: DAY, campaign_id: '7', campaign_name: 'A', spend: '100', actions: two('2'), action_values: two('900') }, { date_start: DAY, campaign_id: '8', campaign_name: 'B', spend: '0' }] };
+  assert.deepEqual((await secondCampaigns(env, DAY, DAY)).rows, [{ id: '7', name: 'A', spend: 100, purchases: 2, purchase_value: 900 }]);
 });

@@ -1,4 +1,4 @@
-// Looking at one Facebook page or both on /catalog/profit and /catalog/sales (worker/pageSplit.ts). A view is the same
+// Looking at one Facebook page or both on the overview, /catalog/profit and /catalog/sales (worker/pageSplit.ts). A view is the same
 // data with the other page's bills and ad spend taken out, so every total on the page is computed the usual way.
 // Marketplaces (TikTok, Shopee…) belong to no Facebook page: they only show under "รวม".
 
@@ -40,3 +40,9 @@ export function salesView(d: SalesData, view: PageView): SalesData {
 
 export const unknownOf = (d: { page365Orders: SalesData['page365Orders'] }) =>
   d.page365Orders.filter((o) => o.page === 'unknown').reduce((t, o) => ({ bills: t.bills + o.orders, total: t.total + (Number(o.total) || 0) }), { bills: 0, total: 0 });
+
+/** The overview opens on the board looked at last, on this browser. */
+export function savedPageView(): PageView {
+  try { const v = localStorage.getItem('pageView'); return v === 'main' || v === 'second' ? v : 'all'; } catch { return 'all'; }
+}
+export function savePageView(v: PageView): void { try { localStorage.setItem('pageView', v); } catch { /* private mode */ } }

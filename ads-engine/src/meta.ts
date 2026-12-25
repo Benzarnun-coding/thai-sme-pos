@@ -523,7 +523,7 @@ function num(v: unknown): number {
 type ActionRow = { action_type: string; value: string };
 
 /** Meta reports conversions as a list of {action_type, value}. We count purchases across pixel + on-site. */
-function sumPurchases(list?: ActionRow[]): number {
+export function sumPurchases(list?: ActionRow[]): number {
   if (!list) return 0;
   const PURCHASE_TYPES = new Set(['purchase', 'omni_purchase', 'offsite_conversion.fb_pixel_purchase', 'onsite_conversion.purchase']);
   // omni_purchase already aggregates the others when present; prefer it to avoid double counting.

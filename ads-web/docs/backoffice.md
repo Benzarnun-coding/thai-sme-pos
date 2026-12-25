@@ -171,8 +171,9 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
 ## Two Facebook pages in one Page365 shop (Benz 2026-12-23; `worker/pageSplit.ts`, migration 0086)
 
 - Main page = ad account PkJeans; page two (Stm Shop) = PKjeans2 (`META_AD_ACCOUNT_ID_2`). Both open bills in the same Page365 shop.
-- A bill is **main** when Page365 has a Messenger customer on it (`customer_fbid`; only the main page is connected),
-  **second** only when a person says so, otherwise **unknown**. An empty `name_hash`, or who opened the bill, proves nothing.
+- A bill is **second** when staff wrote page two's sign on it: `P2` or `STM` as its own word in any text of the bill (`signOf`;
+  not products, addresses or links; Benz 2026-12-25) or a person says so; else **main** when Page365 has a Messenger customer on it
+  (`customer_fbid`; only the main page is connected), otherwise **unknown**. An empty `name_hash`, or who opened the bill, proves nothing.
 - Stored in `p365_order_pages`, apart from `p365_orders`: a re-fetch or a new file never touches `manual_page`. Key = number + day.
 - Switch: `meta_capi` `page_split`, owner only, button at the bottom of `/catalog/sales`; ships off (off = every bill is main,
   as before). Counts from 15 Dec 2026. Turning it either way credits every day since then again.
@@ -180,6 +181,10 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
 - Money people are shown is always the whole shop, both ad accounts, with the pages named under it (Benz 2026-12-25; `worker/shopTotals.ts`):
   overview cards, goal card, daily sales (rows `page-second` / `page-unknown`), profit page and the Discord numbers. Don't show a main-only total.
   An unknown bill lowers a day's credited share (the rules' 80% check); page two's bills don't.
+- Overview `/`: switch เพจหลัก / เพจสอง / รวม (remembered per browser). A page's board = its bills less its own ad account
+  (`pageTotals`); รวม adds a table of both and the goal. Page two's campaigns: `GET /api/page-two`, to look at only.
+- Signs on bills already in the books, or written after the fetch: "อ่าน P2/STM ใหม่" at the bottom of `/catalog/sales`
+  (`POST /api/page-split/signs {page, apply}`, one list page a call; without `apply` a dry run).
 - Page two's spend: `secondPageSpend`, one GET at account level, daily rows checked against the total; unreadable =
   red warning and `null`, never 0. That account is never written to (a test holds this).
 - `/catalog/profit` and `/catalog/sales`: เพจหลัก / เพจสอง / รวม (marketplaces only under รวม) and the unknown count.

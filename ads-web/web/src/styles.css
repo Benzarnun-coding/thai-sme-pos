@@ -180,6 +180,8 @@ label.check input { flex: none; margin-top: 3px; }
 .segmented button { border: 0; background: none; box-shadow: none; padding: 5px 12px; min-height: 32px; white-space: nowrap; color: var(--muted); border-radius: 7px; }
 .segmented button:hover:not(:disabled) { background: none; color: var(--text); }
 .segmented button.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--shadow-sm); }
+.page-switch { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 12px; }
+.page-switch .segmented button { padding: 8px 20px; min-height: 40px; font-size: 15px; }
 .segmented.small button { font-size: 12px; min-height: 28px; padding: 3px 10px; }
 
 .tag { font-size: 12px; padding: 2px 9px; border-radius: 999px; background: var(--surface-2); color: var(--muted); font-weight: 500; }

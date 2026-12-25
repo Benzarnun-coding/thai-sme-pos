@@ -34,10 +34,10 @@ import { PRIVACY_HTML } from './privacy.ts';
 import { deletionStatusPage, handleDeletionCallback } from './dataDeletion.ts';
 import { autoDays, LATE_DAYS, LATE_DRY, LATE_LIVE, LATE_MAX_DAYS, LATE_SWITCH, lateAction, lateBills, lateDays, lateStep, newLateJob, type LateJob } from './lateBills.ts';
 import { parseRange, salesData } from './sales.ts';
-import { pagesLine, shopTotals, type ShopTotals } from './shopTotals.ts';
+import { pagesLine, pageTotals, shopTotals, type ShopTotals } from './shopTotals.ts';
 import { fillItems } from './fillItems.ts';
 import { refreshBill } from './refreshBill.ts';
-import { choosePage, fillPages, isMain, loadSplit, pageBills, PAGES, recordKnownMain, savePages, secondPageSpend, setSplit, type BillPage, type SecondSpend, type ShopPage, type SplitState } from './pageSplit.ts';
+import { choosePage, fillPages, isMain, loadSplit, pageBills, PAGES, recordKnownMain, savePages, secondCampaigns, secondPageSpend, setSplit, signStep, type BillPage, type SecondSpend, type ShopPage, type SplitState } from './pageSplit.ts';
 import { listImportMaps, profitData, saveImportMap, saveMpOrders, validateMpOrders } from './mpOrders.ts';
 import { opsFacts, opsText } from './opsDigest.ts';
 import { addReturns, decideReturn, listReturns, parseFacebookReturn, scanFacebookReturn, scanReturn, validateReturns } from './stockReturns.ts';
@@ -1167,6 +1167,23 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     const credits = await refreshP365Day(env, date);
     await audit(env.DB, user, 'p365.recredit', date, credits);
     return json({ date, credits });
+  }
+  // Page two's campaigns for the overview's เพจสอง / รวม boards: read only, counted from the day the pages were split.
+  if (path === '/api/page-two' && method === 'GET') {
+    const split = await loadSplit(env.DB);
+    const dates = windowDates(parseView(url.searchParams.get('window')));
+    const from = dates[0] < split.since ? split.since : dates[0], to = dates[dates.length - 1];
+    const r = split.on ? await secondCampaigns(env, from, to) : { rows: null, error: null };
+    return json({ ...split, from, to, campaigns: r.rows, error: r.error });
+  }
+  // Page two's sign (P2 / STM) on bills already in the books, one list page per call; saves only with {apply: true}.
+  if (path === '/api/page-split/signs' && method === 'POST') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    const input = await body();
+    const page = Math.max(1, Math.min(200, Math.floor(Number(input?.page) || 1)));
+    const r = await signStep(env.DB, (p) => p365Call(env, p), page, { apply: input?.apply === true });
+    if (r.saved) await audit(env.DB, user, 'page.signs', r.hits.map((h) => h.order_no).join(','), { saved: r.saved });
+    return json(r);
   }
   if (path === '/api/page-split/fill' && method === 'POST') return json(await fillStep(env));
   // December bills stored without items (fillItems.ts): shows what it would fill; saves only with {apply: true}.
@@ -2498,7 +2515,7 @@ async function overview(env: Env, window: Window, fresh: boolean) {
 
   // Real orders (Page365 uploads) for the days in this window: the KPI card prefers these over the Meta estimate.
   // The whole shop (both pages, both ad accounts); campaign rows below only ever get main-page orders.
-  let actual: null | ({ dates: number; covered: number } & ShopTotals) = null;
+  let actual: null | ({ dates: number; covered: number } & ShopTotals & { by_page: Record<ShopPage, ShopTotals> | null }) = null;
   if (actualDates.length) {
     const covered = actualDates.filter((d) => uploads.has(d));
     if (covered.length) {
@@ -2514,7 +2531,7 @@ async function overview(env: Env, window: Window, fresh: boolean) {
         ads = daily.length ? daily.filter((d) => covered.includes(d.date)).reduce((n, d) => n + d.spend, 0) : null;
       }
       const [split, second] = await splitSpend(env, covered[0], covered[covered.length - 1]);
-      actual = { dates: actualDates.length, covered: covered.length, ...shopTotals(os, settings.order_fees, ads ?? 0, second, covered, split) };
+      actual = { dates: actualDates.length, covered: covered.length, ...shopTotals(os, settings.order_fees, ads ?? 0, second, covered, split), by_page: pageTotals(os, settings.order_fees, ads ?? 0, second, covered, split) };
       if (ads === null) actual = null; // no daily spend to set against: keep the estimate rather than a half number
     }
   }

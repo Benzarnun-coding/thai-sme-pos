@@ -110,7 +110,7 @@ try {
     await visible('[aria-label="เพจ"]');
     const row = page.locator('.page-bills tr:has-text("#90002")');
     await Promise.all([page.waitForResponse((r) => r.url().includes('/api/page-split/bill') && r.ok()), row.locator('button:has-text("เพจสอง")').click()]);
-    await visible('.page-bills summary:has-text("เลือกเองแล้ว")');
+    await visible('.page-bills summary:has-text("ที่เลือกเอง")');
     await page.goto(`${base}/catalog/profit`);
     await range();
     await page.click('[aria-label="เพจ"] button:has-text("เพจสอง")');
@@ -126,6 +126,22 @@ try {
       }
     }
     await page.setViewportSize({ width: 1280, height: 900 });
+  });
+
+  await step('ภาพรวม: switch between เพจหลัก, เพจสอง and รวม', async () => {
+    await page.goto(`${base}/`);
+    await visible('.page-switch');
+    await visible('h2:has-text("เทียบสองเพจ")');
+    if (process.env.E2E_SHOTS) await page.screenshot({ path: `${process.env.E2E_SHOTS}/all.png` });
+    await page.click('.page-switch button:has-text("เพจสอง")');
+    await page.locator('.scoreboard').waitFor({ state: 'detached' });
+    if (process.env.E2E_SHOTS) await page.screenshot({ path: `${process.env.E2E_SHOTS}/second.png` });
+    await page.reload();
+    await visible('.page-switch button.on:has-text("เพจสอง")');
+    await page.click('.page-switch button:has-text("เพจหลัก")');
+    await visible('.meta-line');
+    await page.click('.page-switch button:has-text("รวม")');
+    await visible('h2:has-text("เทียบสองเพจ")');
   });
 
   await step('the manual PDF is served', async () => {

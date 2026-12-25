@@ -7,7 +7,7 @@ import { makeLookup } from '../web/src/purchase.ts';
 import { dayNet } from './goal.ts';
 import { orderFees, parseItems, type StoredOrder } from './p365.ts';
 import { solveP365Costs } from './p365Costs.ts';
-import { pagesLine, shopTotals } from './shopTotals.ts';
+import { pagesLine, pageTotals, shopTotals } from './shopTotals.ts';
 
 const fees = { cod_pct: 1, loss_pct: 1, ship: 15, vat_pct: 7, vat_base: 'after_ship' as const, bag: 1 };
 const D = '2026-12-24', split = { on: true, since: '2026-12-15' };
@@ -57,4 +57,14 @@ test('each letter size learns its own cost', () => {
   const o = (sku: string, cost: number) => ({ cost, items: [{ sku, qty: 1 }] });
   const { solved } = solveP365Costs([o('TS01-AM-BL-L', 70), o('TS01-AM-BL-L', 70), o('TS01-AM-BL-L', 70), o('TS01-AM-BL-L', 70), o('TS01-AM-BL-2XL', 95)]);
   assert.deepEqual(solved.map((s) => [s.band, s.cost]).sort(), [['2XL', 95], ['L', 70]]);
+});
+
+test("each page's board adds up to the shop's total", () => {
+  const bills = [bill('1', 599, 330, 'main', []), { ...bill('2', 699, 405, 'main', []), page: 'second' as const }, bill('3', 500, 260, 'unknown', [])];
+  const second = { rows: [{ date: D, spend: 100 }], error: null };
+  const all = shopTotals(bills, fees, 400, second, [D], split), by = pageTotals(bills, fees, 400, second, [D], split)!;
+  for (const k of ['revenue', 'orders', 'cost', 'fees', 'ads', 'net'] as const) assert.ok(Math.abs(by.main[k] + by.second[k] + by.unknown[k] - all[k]) < 0.01, k);
+  assert.deepEqual([by.main.ads, by.second.ads, by.unknown.ads, by.second.revenue], [400, 100, 0, 699]);
+  assert.equal(pageTotals(bills, fees, 400, { rows: null, error: 'x' }, [D], split)!.second.ads_second_error, 'x');
+  assert.equal(pageTotals(bills, fees, 400, null, [D], { on: false, since: '' }), null);
 });

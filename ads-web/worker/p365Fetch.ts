@@ -20,7 +20,7 @@
 //                                  slips are skipped by normaliseOrders as before
 
 import type { StoredOrder, UploadedOrder } from './p365.ts';
-import { pageOfBill } from './pageSplit.ts';
+import { pageOfBill, type ShopPage } from './pageSplit.ts';
 
 export const AUTO_BY = 'auto:page365';
 export const SWITCH_KEY = 'p365_fetch';
@@ -51,7 +51,7 @@ export interface DetailOrder {
   items?: { name: string; price: number | string; quantity: number; variant?: { id: number; code: string | null; product_id: number; cost?: number | string | null } | null }[];
 }
 /** One fetched bill as the export would have had it; psid only until the name hash is found, then dropped. page / opener: pageSplit.ts. */
-export interface FetchedOrder extends UploadedOrder { page?: 'main' | 'unknown'; opener?: string | null; psid?: string | null; name_hash?: string | null; variants?: { id: number; product_id: number; qty: number; cost: number | null }[] }
+export interface FetchedOrder extends UploadedOrder { page?: ShopPage; opener?: string | null; psid?: string | null; name_hash?: string | null; variants?: { id: number; product_id: number; qty: number; cost: number | null }[] }
 
 export interface FetchJob {
   /** late bills (lateBills.ts): the job covers these days instead of `date` */

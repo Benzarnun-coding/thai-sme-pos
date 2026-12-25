@@ -1,13 +1,16 @@
 // Two Facebook pages, one Page365 shop (Benz 2026-12-23): which page each bill belongs to.
 //
+//   second  – staff wrote page two's sign on the bill: "P2" or "STM" as a word of its own (Benz 2026-12-25), or a person
+//             says so on /catalog/sales. The sign wins over a customer id.
 //   main    – the bill carries a Messenger customer id (customer_fbid). Only the main page is connected to Page365,
 //             so that id can only come from there.
-//   second  – only when a person says so on /catalog/sales. Page365 has nothing on a bill that names page two.
-//   unknown – no customer id: page two's bills look like this, and so do the ones admins type by hand. Never guessed.
+//   unknown – neither: page two's bills without the sign look like this, and so do the ones admins type by hand. Never guessed.
 //
 // With the switch on, only main-page bills are credited to the main account's ads and feed the rules, the goal and the
 // Meta purchases. With it off every bill reads as main, i.e. everything works as it did before. Pages are recorded on
 // every fetch either way.
+
+import { sumPurchases } from '../../ads-engine/src/meta.ts';
 
 export type ShopPage = 'main' | 'second' | 'unknown';
 export const PAGES: ShopPage[] = ['main', 'second', 'unknown'];
@@ -27,8 +30,27 @@ export async function setSplit(db: D1Database, on: boolean): Promise<SplitState>
   return { on, since: SPLIT_SINCE };
 }
 
+const SIGN = /(?:^|[^A-Za-z0-9])(P2|STM)(?![A-Za-z0-9])/i;
+/** Never read for the sign: products (their own codes), addresses (a building can be called P2), links, chat text. */
+const NOT_SIGNED = /^(items|user|shipping_options)$|address|url|link|image|photo|slip/i;
+
+/**
+ * Page two's sign on a bill and the field it was found in ("customer_name"), or null. Any short text of the bill counts
+ * (name, note, tags), because staff may write it in one or the other.
+ */
+export function signOf(d: unknown, path = ''): { sign: 'P2' | 'STM'; field: string } | null {
+  if (typeof d === 'string') { const m = d.length <= 300 ? SIGN.exec(d) : null; return m ? { sign: m[1].toUpperCase() as 'P2' | 'STM', field: path } : null; }
+  if (!d || typeof d !== 'object') return null;
+  for (const [k, v] of Object.entries(d)) {
+    if (!Array.isArray(d) && NOT_SIGNED.test(k)) continue;
+    const hit = signOf(v, Array.isArray(d) ? path : path ? `${path}.${k}` : k);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 /** The page of a bill as Page365 returns it. */
-export const pageOfBill = (d: { customer_fbid?: string | null }): 'main' | 'unknown' => (d.customer_fbid ? 'main' : 'unknown');
+export const pageOfBill = (d: { customer_fbid?: string | null }): ShopPage => (signOf(d) ? 'second' : d.customer_fbid ? 'main' : 'unknown');
 
 /** The page a stored bill counts under: a person's choice, else what the bill showed, else unknown. */
 export function effectivePage(split: SplitState, date: string, row: { auto_page?: string | null; manual_page?: string | null } | null | undefined): ShopPage {
@@ -43,7 +65,7 @@ export const isMain = (o: { page?: ShopPage }) => (o.page ?? 'main') === 'main';
 export const PAGE_JOIN = 'LEFT JOIN p365_order_pages p ON p.order_no = o.order_no AND p.date = o.date';
 export const pageSql = (since: string) => `CASE WHEN o.date < '${since}' THEN 'main' WHEN COALESCE(p.manual_page, p.auto_page) IN ('main', 'second') THEN COALESCE(p.manual_page, p.auto_page) ELSE 'unknown' END`;
 
-export interface BillPage { order_no: string; date: string; page: 'main' | 'unknown'; opener: string | null }
+export interface BillPage { order_no: string; date: string; page: ShopPage; opener: string | null }
 
 /** What the bills showed. A person's choice (manual_page) is never touched. */
 export async function savePages(db: D1Database, rows: BillPage[]): Promise<void> {
@@ -67,13 +89,13 @@ export async function choosePage(db: D1Database, order_no: string, page: ShopPag
 
 export interface PageBill { order_no: string; date: string; created_at: string; total: number; units: number; items: string; opener: string | null; auto_page: string | null; manual_page: string | null; manual_by: string | null }
 
-/** Bills a person may want to sort: the ones without a page, and the ones already chosen by hand (autoBy: see recordKnownMain, not written yet before the switch is first turned on). */
+/** Bills a person may want to sort: the ones without a page, page two's by its sign, and the ones chosen by hand (autoBy: see recordKnownMain, not written yet before the switch is first turned on). */
 export async function pageBills(db: D1Database, from: string, to: string, autoBy: string): Promise<PageBill[]> {
   const { results } = await db.prepare(`SELECT o.order_no, o.date, o.created_at, o.total, o.units, o.items, p.opener, p.auto_page, p.manual_page, p.manual_by
     FROM p365_orders o ${PAGE_JOIN} LEFT JOIN p365_uploads u ON u.date = o.date
-    WHERE o.date BETWEEN ?1 AND ?2 AND o.date >= ?3 AND (p.manual_page IS NOT NULL OR p.auto_page = 'unknown'
+    WHERE o.date BETWEEN ?1 AND ?2 AND o.date >= ?3 AND (p.manual_page IS NOT NULL OR p.auto_page IN ('unknown', 'second')
       OR (p.auto_page IS NULL AND NOT (u.uploaded_by = ?4 AND o.name_hash IS NOT NULL)))
-    ORDER BY o.created_at DESC LIMIT 300`).bind(from, to, SPLIT_SINCE, autoBy).all<PageBill>();
+    ORDER BY COALESCE(p.manual_page, p.auto_page, 'unknown') = 'unknown' DESC, o.created_at DESC LIMIT 300`).bind(from, to, SPLIT_SINCE, autoBy).all<PageBill>();
   return results.map((r) => ({ ...r, items: (JSON.parse(r.items || '[]') as { sku: string; name: string; qty: number }[]).map((i) => `${i.name || i.sku} ×${i.qty}`).join(', ').slice(0, 160) }));
 }
 
@@ -139,6 +161,37 @@ export async function fillPages(db: D1Database, get: Get, autoBy: string, budget
   return { left: want.size, read: rows.length, dates: [...new Set(rows.map((r) => r.date))].sort() };
 }
 
+export interface SignHit { order_no: string; date: string; sign: string; field: string; was: ShopPage }
+export interface SignStep { page: number; next: number | null; checked: number; read: number; hits: SignHit[]; saved: number; fields: string[] }
+
+/**
+ * Bills already in the books that carry page two's sign (reads Page365 only): one page of the bill list per call, and the
+ * full bill for the ones on it not known to be the main page's. Saves the page only with `apply`; a person's choice stays.
+ */
+export async function signStep(db: D1Database, get: Get, page: number, { apply = false, budget = 40 } = {}): Promise<SignStep> {
+  const { orders = [] } = await get<{ orders?: ListBill[] }>(`orders.json?page=${page}`);
+  const { results } = await db.prepare(`SELECT o.order_no, o.date, p.auto_page, p.manual_page FROM p365_orders o ${PAGE_JOIN}
+    WHERE o.date >= ?1 AND o.order_no IN (SELECT CAST(value AS TEXT) FROM json_each(?2))`).bind(SPLIT_SINCE, JSON.stringify(orders.map((o) => o.no))).all<{ order_no: string; date: string; auto_page: string | null; manual_page: string | null }>();
+  const known = new Map(results.map((r) => [`${r.order_no}|${r.date}`, r]));
+  const hits: SignHit[] = [], fields = new Set<string>();
+  let read = 0;
+  for (const o of orders) {
+    const row = known.get(`${o.no}|${bkkDay(o.created_at)}`);
+    if (!row) continue;
+    let hit = signOf(o);
+    if (!hit && row.auto_page !== 'main' && read < budget) {
+      const d = await get<Record<string, unknown> | null>(`orders/${o.id}.json`);
+      read++;
+      for (const k of Object.keys(d ?? {})) fields.add(k);
+      hit = signOf(d);
+    }
+    if (hit) hits.push({ order_no: row.order_no, date: row.date, ...hit, was: ((row.manual_page ?? row.auto_page) as ShopPage | null) ?? 'unknown' });
+  }
+  if (apply) await savePages(db, hits.map((h) => ({ order_no: h.order_no, date: h.date, page: 'second', opener: null })));
+  const end = !orders.length || orders.every((o) => bkkDay(o.created_at) < SPLIT_SINCE);
+  return { page, next: end ? null : page + 1, checked: known.size, read, hits, saved: apply ? hits.length : 0, fields: [...fields] };
+}
+
 // ---- page two's ad spend: read only ----
 // Deliberately not a MetaClient: this file has one GET and no way to change anything in that account.
 
@@ -147,12 +200,15 @@ export interface SecondSpend { rows: { date: string; spend: number }[] | null; e
 
 const TOO_OLD_MS = 30 * 60_000;
 
-async function readInsights(env: SecondSpendEnv, params: Record<string, string>): Promise<{ date_start: string; spend: string }[]> {
+interface InsightRow { date_start: string; spend: string; campaign_id?: string; campaign_name?: string; actions?: { action_type: string; value: string }[]; action_values?: { action_type: string; value: string }[] }
+
+async function readInsights(env: SecondSpendEnv, params: Record<string, string>): Promise<InsightRow[]> {
   const url = new URL(`https://graph.facebook.com/${env.META_API_VERSION ?? 'v21.0'}/${env.META_AD_ACCOUNT_ID_2}/insights`);
   for (const [k, v] of Object.entries({ level: 'account', fields: 'spend', limit: '100', ...params, access_token: env.META_ACCESS_TOKEN! })) url.searchParams.set(k, v);
   const res = await fetch(url);
   const body: any = await res.json().catch(() => ({}));
   if (!res.ok || body.error || !Array.isArray(body.data)) throw new Error(body.error?.message ?? `Meta ${res.status}`);
+  if (body.paging?.next) throw new Error('Meta ส่งข้อมูลมาไม่ครบหน้า');
   return body.data;
 }
 
@@ -179,6 +235,28 @@ export async function secondPageSpend(env: SecondSpendEnv, from: string, to: str
     if (Math.abs(sum - total) > Math.max(1, total * 0.01)) throw new Error(`Meta ส่งยอดรายวันไม่ครบ (${Math.round(sum)} จาก ${Math.round(total)} บาท)`);
     const rows: { date: string; spend: number }[] = [];
     for (let t = Date.parse(from); t <= Date.parse(to); t += 86_400_000) { const date = new Date(t).toISOString().slice(0, 10); rows.push({ date, spend: round2(by.get(date) ?? 0) }); }
+    await env.DB.prepare('INSERT INTO meta_cache (key, fetched_at, data) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET fetched_at = excluded.fetched_at, data = excluded.data').bind(key, new Date().toISOString(), JSON.stringify(rows)).run();
+    return { rows, error: null };
+  } catch (err: any) {
+    return { rows: null, error: String(err?.message ?? err).slice(0, 200) };
+  }
+}
+
+export interface SecondCampaign { id: string; name: string; spend: number; purchases: number; purchase_value: number }
+export interface SecondCampaigns { rows: SecondCampaign[] | null; error: string | null }
+
+/** Page two's campaigns that spent in the range, with Meta's own purchase figures (to look at only: no rule runs on them). */
+export async function secondCampaigns(env: SecondSpendEnv, from: string, to: string): Promise<SecondCampaigns> {
+  if (from > to) return { rows: [], error: null };
+  if (env.DEV_MOCK_META === 'true') return { rows: null, error: 'โหมดทดลอง ไม่มีบัญชีแอดเพจสอง' };
+  if (!env.META_ACCESS_TOKEN || !env.META_AD_ACCOUNT_ID_2) return { rows: null, error: 'ยังไม่ได้ตั้งบัญชีแอดเพจสอง' };
+  const key = `page2camp:${from}:${to}`;
+  const old = await env.DB.prepare('SELECT fetched_at, data FROM meta_cache WHERE key = ?').bind(key).first<{ fetched_at: string; data: string }>();
+  if (old && Date.now() - Date.parse(old.fetched_at) < 5 * 60_000) return { rows: JSON.parse(old.data), error: null };
+  try {
+    const data = await readInsights(env, { level: 'campaign', fields: 'campaign_id,campaign_name,spend,actions,action_values', limit: '500', time_range: JSON.stringify({ since: from, until: to }) });
+    const rows = data.map((r) => ({ id: String(r.campaign_id), name: r.campaign_name ?? '', spend: round2(Number(r.spend) || 0), purchases: sumPurchases(r.actions), purchase_value: round2(sumPurchases(r.action_values)) }))
+      .filter((r) => r.spend > 0 || r.purchases > 0).sort((a, b) => b.spend - a.spend);
     await env.DB.prepare('INSERT INTO meta_cache (key, fetched_at, data) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET fetched_at = excluded.fetched_at, data = excluded.data').bind(key, new Date().toISOString(), JSON.stringify(rows)).run();
     return { rows, error: null };
   } catch (err: any) {
