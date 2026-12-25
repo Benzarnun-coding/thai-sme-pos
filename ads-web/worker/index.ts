@@ -36,6 +36,7 @@ import { autoDays, LATE_DAYS, LATE_DRY, LATE_LIVE, LATE_MAX_DAYS, LATE_SWITCH, l
 import { parseRange, salesData } from './sales.ts';
 import { pagesLine, shopTotals, type ShopTotals } from './shopTotals.ts';
 import { fillItems } from './fillItems.ts';
+import { refreshBill } from './refreshBill.ts';
 import { choosePage, fillPages, isMain, loadSplit, pageBills, PAGES, recordKnownMain, savePages, secondPageSpend, setSplit, type BillPage, type SecondSpend, type ShopPage, type SplitState } from './pageSplit.ts';
 import { listImportMaps, profitData, saveImportMap, saveMpOrders, validateMpOrders } from './mpOrders.ts';
 import { opsFacts, opsText } from './opsDigest.ts';
@@ -1175,6 +1176,17 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     const apply = input?.apply === true;
     const r = await fillItems(env.DB, (p) => p365Call(env, p), { apply, after: String(input?.after ?? '') });
     if (r.saved) await audit(env.DB, user, 'p365.fill_items', r.bills.filter((b) => !b.why).map((b) => b.order_no).join(','), { saved: r.saved });
+    return json(r);
+  }
+  // One bill whose amount changed in Page365 after its day was read (refreshBill.ts): before → after; saves only with {apply: true}.
+  if (path === '/api/p365/refresh-bill' && method === 'POST') {
+    if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
+    const input = await body();
+    const no = String(input?.order_no ?? '').replace(/^#/, '').trim();
+    if (!/^\d{1,12}$/.test(no)) throw new BadRequest('ใส่เลขบิล Page365 (ตัวเลข)');
+    const r = await refreshBill(env.DB, (p) => p365Call(env, p), no, { apply: input?.apply === true });
+    if (!r) throw new BadRequest(`ไม่มีบิล #${no} ในระบบ`);
+    if (r.saved) await audit(env.DB, user, 'p365.refresh_bill', no, { before: r.before, after: r.after });
     return json(r);
   }
   if (path === '/api/page-split/bill' && method === 'PUT') {

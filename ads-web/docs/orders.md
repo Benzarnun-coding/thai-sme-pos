@@ -183,3 +183,7 @@ typed it in Page365, the customer answered (`tambonAsk.ts`), or the refill read 
 watching a bill after 7 days, once shipped, or if a person removed the mark. Audit action `bill.flag`. The customer
 question itself still can't be sent: Meta refuses page messages until `pages_messaging` passes App Review (103
 refusals 27 Oct–21 Dec).
+
+## A bill whose amount changed after it was read (Benz 2026-12-25; `worker/refreshBill.ts`)
+
+`POST /api/p365/refresh-bill` `{order_no, apply}` (owner only) reads one bill again from Page365 and shows before → after; `apply: true` saves its amount, items and cost and the day's totals. Customer, campaign credit and page stay. Refused when an item code or a cost can't be read, or the bill is no longer a sale. First use: #39640, 50 → 299.
