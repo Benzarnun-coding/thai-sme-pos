@@ -602,7 +602,8 @@ function GosellConfirm({ data, onDone }: { data: StockData | null; onDone: () =>
   );
 }
 
-/** Ready to confirm: matched, SKUs known, not already restocked. Condition flags still need a look, so they stay out of the batch. */
+const SHEET_BATCH = 50; // orders per request (the server's MAX_DECIDE)
+/** Ready for the batch button: matched, SKUs known, condition typed as ครบ. A blank or bad condition is confirmed one by one. */
 const sheetReady = (r: SheetReturnRow) => r.status === 'pending' && !r.order_id.startsWith('?:') && r.problems.filter((p) => p !== 'เคยคืนเข้าสต็อกแล้ว').length === 0 && r.flags.length === 0;
 const sheetBlocked = (r: SheetReturnRow) => r.problems.filter((p) => p !== 'เคยคืนเข้าสต็อกแล้ว');
 
@@ -616,12 +617,13 @@ function SheetReturnsCard({ onDone }: { onDone: () => void }) {
   const [canWrite, setCanWrite] = useState(false);
   const [saEmail, setSaEmail] = useState('');
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState('');
   const load = () => api.sheetReturns().then((r) => { setRows(r.returns); setCanWrite(r.can_write); setSaEmail(r.sa_email); }).catch(() => {});
   useEffect(() => { load(); }, []);
   const pending = rows.filter((r) => r.status === 'pending');
   const ready = pending.filter(sheetReady);
   const review = pending.filter((r) => !sheetReady(r));
-  const failed = rows.filter((r) => (r.status === 'approved' || r.status === 'already') && r.sheet_status.startsWith('error:'));
+  const failed = rows.filter((r) => (r.status === 'approved' || r.status === 'already') && r.sheet_status !== 'ok');
   const [showAllReview, setShowAllReview] = useState(false);
   const reviewShown = showAllReview ? review : review.slice(0, 20);
   const locName = (loc: StockLoc | null) => (loc ? LOC_LABEL[loc] : '—');
@@ -639,14 +641,21 @@ function SheetReturnsCard({ onDone }: { onDone: () => void }) {
     if (approve && ids.length > 1 && !(await confirm({ title: `ยืนยันคืนเข้าสต็อก ${ids.length} รายการ?`, body: 'ของจะเข้าสต็อกตาม SKU ของแต่ละออเดอร์ แล้วย้อนกลับไม่ได้จากหน้านี้', confirmLabel: 'ยืนยันคืนเข้าสต็อก' }))) return;
     setBusy(true);
     try {
-      const r = await api.decideSheetReturns(ids, approve);
+      // In rounds: every round that came back is finished on its own, so a dropped connection leaves the rest waiting, not half done.
+      let ok = 0, sheetOk = 0, sheetBad = 0;
+      const errors: string[] = [];
+      for (let i = 0; i < ids.length; i += SHEET_BATCH) {
+        if (ids.length > SHEET_BATCH) setProgress(`กำลังยืนยัน ${i}/${ids.length}…`);
+        const r = await api.decideSheetReturns(ids.slice(i, i + SHEET_BATCH), approve);
+        ok += r.decided.ok; sheetOk += r.sheet.ok; sheetBad += r.sheet.errors.length;
+        errors.push(...r.decided.errors.map((e) => e.error));
+      }
       if (approve) {
-        const sheetBit = r.sheet.errors.length ? ` · เขียนชีตไม่สำเร็จ ${r.sheet.errors.length} (สต็อกเข้าแล้ว กดลองเขียนชีตอีกครั้ง)` : r.sheet.ok ? ' · เขียนชีตแล้ว' : '';
-        toast(`ยืนยัน ${r.decided.ok} รายการ${sheetBit}`, r.decided.errors.length || r.sheet.errors.length ? 'bad' : 'ok');
-        if (r.decided.errors[0]) toast(r.decided.errors[0].error, 'bad');
-      } else toast(`ข้าม ${r.decided.ok} รายการ`, 'ok');
-      await load(); onDone();
-    } catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(false); }
+        const sheetBit = sheetBad ? ` · เขียนชีตไม่สำเร็จ ${sheetBad} (สต็อกเข้าแล้ว กดลองเขียนชีตอีกครั้ง)` : sheetOk ? ' · เขียนชีตแล้ว' : '';
+        toast(`ยืนยัน ${ok} รายการ${sheetBit}`, errors.length || sheetBad ? 'bad' : 'ok');
+      } else toast(`ข้าม ${ok} รายการ`, 'ok');
+      if (errors[0]) toast(errors.length > 1 ? `${errors[0]} (และอีก ${errors.length - 1} รายการ)` : errors[0], 'bad');
+    } catch (e: any) { toast(e.message, 'bad'); } finally { await load(); onDone(); setProgress(''); setBusy(false); }
   }
   async function retry(id: number) {
     try { await api.retrySheetReturnWrite(id); toast('เขียนชีตแล้ว', 'ok'); await load(); } catch (e: any) { toast(e.message, 'bad'); await load(); }
@@ -681,7 +690,7 @@ function SheetReturnsCard({ onDone }: { onDone: () => void }) {
       <p className="muted small">ที่มา: แท็บสแกนรับของ + รายการตีกลับ ในชีตติดตามของตีกลับ BigSeller · รวมออเดอร์ยกเลิกก่อนส่ง เพราะตัดสต็อกไปแล้ว · คลังตามรหัส SKU (PK → PK, BB → BB, CM → CM …)</p>
       <div className="cat-price-actions">
         <button className="primary" disabled={busy} onClick={sync}>{busy ? 'กำลังดึง…' : 'ดึงรายการสแกนจากชีต'}</button>
-        {ready.length > 0 && <button disabled={busy} onClick={() => decide(ready.map((r) => r.id), true)}>ยืนยันที่พร้อม {ready.length} รายการ</button>}
+        {ready.length > 0 && <button disabled={busy} onClick={() => decide(ready.map((r) => r.id), true)}>{progress || `ยืนยันที่พร้อม ${ready.length} รายการ`}</button>}
       </div>
       {!canWrite && <p className="small warn">ยังเขียนสถานะลงชีตไม่ได้จนกว่าจะตั้ง secret GOOGLE_SA_KEY และแชร์ชีตให้ service account{saEmail ? ` ${saEmail}` : ''} เป็นผู้แก้ไข · การยืนยันเข้าสต็อกยังทำได้</p>}
       {canWrite && saEmail && <p className="small muted">เขียนคอลัมน์สถานะคืนเข้าสต็อกด้วย {saEmail} หลังกดยืนยัน</p>}
@@ -689,6 +698,7 @@ function SheetReturnsCard({ onDone }: { onDone: () => void }) {
       {review.length > 0 && (
         <>
           <h3>ต้องดูก่อน {review.length} รายการ</h3>
+          <p className="small muted">รายการที่ยังไม่ได้ระบุสภาพ: เลือก "ครบ" ในช่องสภาพของชีต แล้วกดดึงใหม่ จะย้ายไปรอยืนยันรวม · หรือดูของแล้วกดยืนยันทีละรายการ</p>
           <ul className="small">{reviewShown.map(line)}</ul>
           {review.length > 20 && <button className="small" onClick={() => setShowAllReview((v) => !v)}>{showAllReview ? 'ย่อรายการ' : `แสดงทั้งหมด ${review.length} รายการ`}</button>}
         </>
@@ -699,7 +709,7 @@ function SheetReturnsCard({ onDone }: { onDone: () => void }) {
           <h3>ยืนยันแล้ว แต่ชีตยังไม่ขึ้นสถานะ</h3>
           <ul className="small">
             {failed.map((r) => (
-              <li key={r.id}>{r.order_id} · {r.sheet_status.replace(/^error:\s*/, '')} <button className="small" onClick={() => retry(r.id)}>ลองเขียนชีตอีกครั้ง</button></li>
+              <li key={r.id}>{r.order_id} · {r.sheet_status.replace(/^error:\s*/, '') || 'ยังไม่ได้เขียน'} <button className="small" onClick={() => retry(r.id)}>ลองเขียนชีตอีกครั้ง</button></li>
             ))}
           </ul>
         </>

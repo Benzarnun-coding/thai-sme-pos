@@ -5,7 +5,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { sqliteD1 } from './sqliteD1.ts';
 import { trackHash } from '../web/src/returns.ts';
 import {
-  CONFIRMED_TEXT, bkkConfirmStamp, conditionFlags, confirmAndWrite, decideSheetReturn, isDupMatch, isMissMatch,
+  CONFIRMED_TEXT, bkkConfirmStamp, conditionFlags, confirmAndWrite, decideSheetReturns, MAX_DECIDE, isDupMatch, isMissMatch,
   locOfReturnSku, matchingScanRows, parseReturnItems, parseReturnOrders, parseScanRows, syncSheetReturns, writeSheetConfirm,
 } from './sheetReturns.ts';
 import { writeSheetValues } from './googleSheets.ts';
@@ -120,23 +120,23 @@ test('sync pulls scanned rows into pending; confirm adds stock once; skip does n
     assert.ok(JSON.parse(by.ORD4.problems).some((p: string) => p.includes('?')));
 
     const id1 = (raw.prepare("SELECT id FROM stock_sheet_returns WHERE order_id='ORD1'").get() as { id: number }).id;
-    await decideSheetReturn(d1, id1, true, 'owner');
+    await decideSheetReturns(d1, [id1], true, 'owner');
     const moves = raw.prepare("SELECT loc, sku, qty, ref, note FROM stock_moves WHERE kind='in'").all() as any[];
     assert.equal(moves.length, 1);
     assert.equal(moves[0].sku, '5012-PK-NV-32');
     assert.equal(moves[0].ref, 'sheet-return:ORD1');
-    await assert.rejects(() => decideSheetReturn(d1, id1, true, 'owner'));
+    assert.equal((await decideSheetReturns(d1, [id1], true, 'owner')).errors[0].error, 'รายการนี้ตัดสินไปแล้ว');
     assert.equal((raw.prepare("SELECT COUNT(*) AS n FROM stock_moves WHERE kind='in'").get() as { n: number }).n, 1);
 
     const id2 = (raw.prepare("SELECT id FROM stock_sheet_returns WHERE order_id='ORD2'").get() as { id: number }).id;
-    await decideSheetReturn(d1, id2, true, 'owner');
+    await decideSheetReturns(d1, [id2], true, 'owner');
     assert.equal((raw.prepare("SELECT status FROM stock_sheet_returns WHERE id=?").get(id2) as { status: string }).status, 'already');
     assert.equal((raw.prepare("SELECT COUNT(*) AS n FROM stock_moves WHERE sku='Ni95-PK-GY-34'").get() as { n: number }).n, 0);
 
     const id4 = (raw.prepare("SELECT id FROM stock_sheet_returns WHERE order_id='ORD4'").get() as { id: number }).id;
-    await assert.rejects(() => decideSheetReturn(d1, id4, true, 'owner'));
+    assert.equal((await decideSheetReturns(d1, [id4], true, 'owner')).ok, 0);
     const idMiss = (raw.prepare("SELECT id FROM stock_sheet_returns WHERE order_id='?:THDDD'").get() as { id: number }).id;
-    await decideSheetReturn(d1, idMiss, false, 'owner');
+    await decideSheetReturns(d1, [idMiss], false, 'owner');
     assert.equal((raw.prepare('SELECT status FROM stock_sheet_returns WHERE id=?').get(idMiss) as { status: string }).status, 'rejected');
   } finally { globalThis.fetch = orig; }
 });
@@ -190,7 +190,7 @@ test('write-back sets only H and I, and a missing key does not roll back the con
       items_raw: '', items: [], problems: [], flags: [], sheet_rows: [2], sheet_status: '', status: 'approved' as const,
       created_by: '', created_at: '', decided_by: 'owner', decided_at: '',
     };
-    await writeSheetConfirm({ GOOGLE_SA_KEY: key }, row, 'owner');
+    await writeSheetConfirm({ GOOGLE_SA_KEY: key }, [row], 'owner');
     const write = calls.find((c) => c.url.includes('batchUpdate'));
     assert.ok(write);
     const body = JSON.parse(write!.body!);
@@ -212,4 +212,90 @@ test('writeSheetValues posts a batch of ranges', async () => {
     await writeSheetValues('T', 'SHEET', [{ range: "'สแกนรับของ'!H2", values: [['x']] }]);
     assert.match(calls[0], /spreadsheets\/SHEET\/values:batchUpdate/);
   } finally { globalThis.fetch = orig; }
+});
+
+/** Counts D1 queries: statements prepared, however they are run. */
+function counted(d1: D1Database): { db: D1Database; n: () => number } {
+  let n = 0;
+  return { db: { prepare: (q: string) => { n++; return d1.prepare(q); }, batch: d1.batch } as unknown as D1Database, n: () => n };
+}
+
+test('a sheet as big as the real one: pull and confirm stay far under D1\'s queries per request', async () => {
+  const { d1, raw } = sqliteD1(schema);
+  raw.exec("INSERT INTO stock_locs VALUES ('pk', '5012-PK-NV-32')");
+  const nums = Array.from({ length: 950 }, (_, i) => i);
+  const scan = csv([['h'], ...nums.map((i) => [`TH${i}`, '', i < 60 ? 'ครบ' : '', '', '', `✅ O${i} / ร้าน`, `O${i}`])]);
+  const list = csv([['h'], ...nums.map((i) => [`O${i}`, '', 'ร้าน', '', `TH${i}`, '', 'ยกเลิกหลังส่ง', '', '5012-PK-NV-32 x1', '1'])]);
+  const orig = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => new Response(String(url).includes('gid=234060947') ? scan : list, { headers: { 'content-type': 'text/csv' } })) as typeof fetch;
+  try {
+    const c = counted(d1);
+    assert.equal((await syncSheetReturns(c.db, 'staff')).added, 950);
+    assert.ok(c.n() < 20, `pull used ${c.n()} queries`);
+    const again = await syncSheetReturns(d1, 'staff');
+    assert.deepEqual([again.added, again.updated], [0, 950]);
+    const ids = (raw.prepare("SELECT id FROM stock_sheet_returns WHERE condition = 'ครบ' ORDER BY id").all() as { id: number }[]).map((r) => r.id);
+    await assert.rejects(() => decideSheetReturns(d1, ids, true, 'owner'), /ไม่เกิน/);
+    const c2 = counted(d1);
+    const out = await confirmAndWrite(c2.db, {}, ids.slice(0, MAX_DECIDE), 'owner');
+    assert.equal(out.decided.ok, MAX_DECIDE);
+    assert.ok(c2.n() < 20, `confirm used ${c2.n()} queries`);
+    assert.equal((raw.prepare('SELECT SUM(qty) AS n FROM stock_moves').get() as { n: number }).n, MAX_DECIDE);
+    const third = await syncSheetReturns(d1, 'staff');
+    assert.equal(third.skipped, MAX_DECIDE);
+  } finally { globalThis.fetch = orig; }
+});
+
+function twoWarehouses() {
+  const { d1, raw } = sqliteD1(schema);
+  raw.exec("INSERT INTO stock_locs VALUES ('pk', 'A-PK-X-30'); INSERT INTO catalog (tab, sku) VALUES ('BB', 'B-BB-X-30')");
+  raw.prepare("INSERT INTO stock_sheet_returns (id, order_id, track_hashes, condition, items, created_by, created_at) VALUES (1, 'O1', '[\"h1\"]', 'ครบ', ?, 't', 't')").run(JSON.stringify([
+    { sku: 'A-PK-X-30', qty: 1, loc: 'pk', known: true }, { sku: 'B-BB-X-30', qty: 2, loc: 'bb', known: true },
+  ]));
+  const moves = () => (raw.prepare('SELECT loc, sku, qty FROM stock_moves ORDER BY id').all() as any[]).map((m) => `${m.loc} ${m.sku} ${m.qty}`);
+  const status = () => (raw.prepare('SELECT status FROM stock_sheet_returns WHERE id = 1').get() as { status: string }).status;
+  return { d1, raw, moves, status };
+}
+
+test('an order from two warehouses goes in whole or not at all, and can be confirmed again after a refusal', async () => {
+  const { d1, raw, moves, status } = twoWarehouses();
+  raw.exec('DELETE FROM catalog');
+  assert.match((await decideSheetReturns(d1, [1], true, 'owner')).errors[0].error, /B-BB-X-30/);
+  assert.deepEqual([moves(), status()], [[], 'pending']);
+  raw.exec("INSERT INTO catalog (tab, sku) VALUES ('BB', 'B-BB-X-30')");
+  assert.equal((await decideSheetReturns(d1, [1], true, 'owner')).ok, 1);
+  assert.deepEqual([moves(), status()], [['pk A-PK-X-30 1', 'bb B-BB-X-30 2'], 'approved']);
+});
+
+test('the database failing half way leaves nothing in stock and the order still pending', async () => {
+  const { d1, raw, moves, status } = twoWarehouses();
+  raw.exec("CREATE TRIGGER boom BEFORE INSERT ON stock_returns BEGIN SELECT RAISE(ABORT, 'boom'); END");
+  await assert.rejects(() => decideSheetReturns(d1, [1], true, 'owner'), /boom/);
+  assert.deepEqual([moves(), status()], [[], 'pending']);
+  raw.exec('DROP TRIGGER boom');
+  assert.equal((await decideSheetReturns(d1, [1], true, 'owner')).ok, 1);
+  assert.equal(moves().length, 2);
+});
+
+test('someone else confirming between the check and the write adds nothing twice', async () => {
+  const { d1, raw, moves } = twoWarehouses();
+  let batches = 0;
+  const racing = { prepare: d1.prepare, batch: (l: any) => {
+    if (++batches === 3) raw.exec("UPDATE stock_sheet_returns SET status = 'approved'"); // the write batch
+    return d1.batch(l);
+  } } as unknown as D1Database;
+  const out = await decideSheetReturns(racing, [1], true, 'owner');
+  assert.equal(batches, 3);
+  assert.deepEqual([out.ok, out.errors.length, moves()], [0, 1, []]);
+});
+
+test('a blank or bad condition is refused in a batch, allowed one by one', async () => {
+  assert.deepEqual(conditionFlags(''), ['ยังไม่ได้ระบุสภาพ']);
+  assert.deepEqual(conditionFlags('ครบ'), []);
+  const { d1, raw } = twoWarehouses();
+  const add = raw.prepare("INSERT INTO stock_sheet_returns (id, order_id, condition, items, created_by, created_at) SELECT ?, ?, ?, items, 't', 't' FROM stock_sheet_returns WHERE id = 1");
+  add.run(2, 'O2', ''); add.run(3, 'O3', 'เสียหาย');
+  const out = await decideSheetReturns(d1, [1, 2, 3], true, 'owner');
+  assert.deepEqual([out.ok, out.errors.map((e) => e.id)], [1, [2, 3]]);
+  assert.equal((await decideSheetReturns(d1, [2], true, 'owner')).ok, 1);
 });

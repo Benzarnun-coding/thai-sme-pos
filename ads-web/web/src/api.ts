@@ -452,7 +452,7 @@ export const api = {
   syncSheetReturns: () => call<{ added: number; updated: number; skipped: number; unmatched: number }>('POST', '/api/stock/sheet-returns/sync', {}),
   decideSheetReturns: (ids: number[], approve: boolean) =>
     call<{ decided: { ok: number; errors: { id: number; error: string }[] }; sheet: { ok: number; errors: { id: number; error: string }[] } }>('POST', '/api/stock/sheet-returns/decide', { ids, approve }),
-  retrySheetReturnWrite: (id: number) => call<{ row: SheetReturnRow }>('POST', '/api/stock/sheet-returns/sheet', { id }),
+  retrySheetReturnWrite: (id: number) => call<{ ok: true }>('POST', '/api/stock/sheet-returns/sheet', { id }),
   gosellCut: (file: string, lines: { order_no: string; sku: string; qty: number }[], dry: boolean) => call<GosellCut>('POST', '/api/stock/gosell', { file, lines, dry }),
   profit: (from: string, to: string) => call<ProfitData>('GET', `/api/profit?from=${from}&to=${to}`),
   importMaps: () => call<{ maps: ImportMap[] }>('GET', '/api/mp-import-maps'),
