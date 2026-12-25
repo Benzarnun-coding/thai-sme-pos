@@ -89,14 +89,14 @@ export function validateMoves(input: any): { loc: Loc; kind: 'in' | 'adjust' | '
   return { loc, kind, date, note: cleanText(input?.note, 200), items };
 }
 
-export async function saveMoves(db: D1Database, m: ReturnType<typeof validateMoves>, user: string): Promise<number> {
+export async function saveMoves(db: D1Database, m: ReturnType<typeof validateMoves>, user: string, ref = ''): Promise<number> {
   const known = new Set(((await (isShopLoc(m.loc)
     ? db.prepare('SELECT sku FROM catalog WHERE tab = ?1 AND sku IN (SELECT value FROM json_each(?2))').bind(shopTab(m.loc), JSON.stringify(m.items.map((x) => x.sku)))
     : db.prepare('SELECT sku FROM stock_locs WHERE loc = ?1').bind(m.loc)).all<{ sku: string }>()).results).map((r) => r.sku));
   const bad = m.items.filter((x) => !known.has(x.sku));
   if (bad.length) throw new BadRequest(`ไม่ใช่สินค้าในสต็อก: ${bad.map((x) => x.sku).join(', ')}`);
   const now = new Date().toISOString();
-  const rows = m.items.map((x) => ({ loc: m.loc, sku: x.sku, qty: x.qty, kind: m.kind, ref: '', date: m.date, note: m.note, created_by: user, created_at: now }));
+  const rows = m.items.map((x) => ({ loc: m.loc, sku: x.sku, qty: x.qty, kind: m.kind, ref, date: m.date, note: m.note, created_by: user, created_at: now }));
   await insertMoves(db, rows);
   if (m.kind === 'in' && m.loc === 'pia') await cutPkForPia(db, rows);
   return rows.length;

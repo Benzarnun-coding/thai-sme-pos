@@ -367,6 +367,13 @@ export interface ProfitData {
 export interface ImportMap { signature: string; map: MoneyMap; platform: Platform | 'auto'; updated_by: string; updated_at: string }
 /** /catalog/stock: our own stock at พี่เปีย's BB branch ('pia') and in GoSell's warehouse ('gosell'). */
 export interface StockReturnRow { id: number; loc: StockLoc; sku: string; qty: number; track_tail: string; status: 'pending' | 'approved' | 'rejected'; created_by: string; created_at: string; decided_by: string | null; decided_at: string | null }
+export interface SheetReturnItem { sku: string; qty: number; loc: StockLoc | null; known: boolean }
+export interface SheetReturnRow {
+  id: number; order_id: string; tracks: string[]; condition: string; note: string; scanner: string; scanned_at: string;
+  order_type: string; shop: string; items_raw: string; items: SheetReturnItem[]; problems: string[]; flags: string[];
+  sheet_rows: number[]; sheet_status: string; status: 'pending' | 'approved' | 'rejected' | 'already';
+  created_by: string; created_at: string; decided_by: string | null; decided_at: string | null;
+}
 export type StockLoc = 'pia' | 'gosell' | 'pk' | ShopLoc;
 export interface StockItem { sku: string; code: string; size: string; sort: number; locs: StockLoc[] }
 export interface StockMove { id: number; loc: StockLoc; sku: string; qty: number; kind: 'open' | 'in' | 'out' | 'adjust'; ref: string; date: string; note: string; created_by: string; created_at: string }
@@ -441,6 +448,11 @@ export const api = {
   scanStockReturn: (hash: string, tail: string) => call<{ status: 'added'; items: { sku: string; qty: number; loc: StockLoc }[] } | { status: 'repeat' | 'notfound' } | { status: 'nostock' | 'pick'; skus: string[] }>('POST', '/api/stock/returns/scan', { hash, tail }),
   scanFacebookReturn: (fb: string) => call<{ status: 'added'; items: { sku: string; qty: number; loc: StockLoc }[] } | { status: 'repeat'; left?: number } | { status: 'notfound' } | { status: 'nostock' | 'pick'; skus: string[] }>('POST', '/api/stock/returns/scan', { fb }),
   decideStockReturn: (id: number, approve: boolean) => call<{ ok: true }>('POST', '/api/stock/returns/decide', { id, approve }),
+  sheetReturns: () => call<{ returns: SheetReturnRow[]; can_write: boolean; sa_email: string }>('GET', '/api/stock/sheet-returns'),
+  syncSheetReturns: () => call<{ added: number; updated: number; skipped: number; unmatched: number }>('POST', '/api/stock/sheet-returns/sync', {}),
+  decideSheetReturns: (ids: number[], approve: boolean) =>
+    call<{ decided: { ok: number; errors: { id: number; error: string }[] }; sheet: { ok: number; errors: { id: number; error: string }[] } }>('POST', '/api/stock/sheet-returns/decide', { ids, approve }),
+  retrySheetReturnWrite: (id: number) => call<{ row: SheetReturnRow }>('POST', '/api/stock/sheet-returns/sheet', { id }),
   gosellCut: (file: string, lines: { order_no: string; sku: string; qty: number }[], dry: boolean) => call<GosellCut>('POST', '/api/stock/gosell', { file, lines, dry }),
   profit: (from: string, to: string) => call<ProfitData>('GET', `/api/profit?from=${from}&to=${to}`),
   importMaps: () => call<{ maps: ImportMap[] }>('GET', '/api/mp-import-maps'),
