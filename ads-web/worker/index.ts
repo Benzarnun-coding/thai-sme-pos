@@ -38,6 +38,7 @@ import { choosePage, fillPages, isMain, loadSplit, pageBills, PAGES, recordKnown
 import { listImportMaps, profitData, saveImportMap, saveMpOrders, validateMpOrders } from './mpOrders.ts';
 import { opsFacts, opsText } from './opsDigest.ts';
 import { addReturns, decideReturn, listReturns, parseFacebookReturn, scanFacebookReturn, scanReturn, validateReturns } from './stockReturns.ts';
+import { confirmAndWrite, decideSheetReturns, listSheetReturns, syncSheetReturns, syncSheetStatus } from './sheetReturns.ts';
 import { deleteMove, gosellCut, saveMoves, stockData, syncRoundStock, validateMoves, addStockCode, removeStockCode } from './stock.ts';
 import { deletePurchase, findOrders, ledger, listPurchases, orderTerms, purchaseExtra, purchaseLines, savePayments, savePurchase, setMissing, validateMissing, validatePayments, validatePurchase } from './purchase.ts';
 import { applySync, catalogMeta, catalogRows, catalogSheetId, createWebSkus, deleteImage, deleteWebSku, discoverTabs, imageKey, imageResponse, parseSheetId, proxyImage, saveCatalogSheetId, saveAlias, saveImageLink, saveLabels, savePrices, saveSizeSuppliers, saveSuppliers, saveUploadedImage, sheetCsv, updateWebSku, validateSizeSuppliers, validateSync } from './catalog.ts';
@@ -2181,6 +2182,39 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     const id = Number(b?.id);
     if (!(await decideReturn(env.DB, id, b?.approve === true, user))) return json({ error: 'รายการนี้ตัดสินไปแล้วหรือไม่มี' }, 404);
     await audit(env.DB, user, b?.approve === true ? 'stock.return.approve' : 'stock.return.reject', String(id), {});
+    return json({ ok: true });
+  }
+  if (method === 'GET' && path === '/api/stock/sheet-returns') {
+    return json({
+      returns: await listSheetReturns(env.DB),
+      can_write: !!env.GOOGLE_SA_KEY,
+      sa_email: serviceEmail(env.GOOGLE_SA_KEY),
+    });
+  }
+  if (method === 'POST' && path === '/api/stock/sheet-returns/sync') {
+    const r = await syncSheetReturns(env.DB, user);
+    await audit(env.DB, user, 'stock.sheet_return.sync', '', r);
+    return json(r);
+  }
+  if (method === 'POST' && path === '/api/stock/sheet-returns/decide') {
+    const b = await body();
+    const ids = (Array.isArray(b?.ids) ? b.ids : [b?.id]).map((x: unknown) => Number(x)).filter((n: number) => Number.isInteger(n) && n > 0);
+    if (!ids.length) throw new BadRequest('เลือกรายการก่อน');
+    if (b?.approve === true) {
+      const r = await confirmAndWrite(env.DB, env, ids, user);
+      await audit(env.DB, user, 'stock.sheet_return.approve', ids.join(','), { ok: r.decided.ok, sheet_ok: r.sheet.ok, sheet_errors: r.sheet.errors.length });
+      return json(r);
+    }
+    const r = await decideSheetReturns(env.DB, ids, false, user);
+    await audit(env.DB, user, 'stock.sheet_return.reject', ids.join(','), { ok: r.ok });
+    return json({ decided: r, sheet: { ok: 0, errors: [] } });
+  }
+  if (method === 'POST' && path === '/api/stock/sheet-returns/sheet') {
+    const b = await body();
+    const id = Number(b?.id);
+    const r = await syncSheetStatus(env.DB, env, [id], user);
+    if (!r.ok) return json({ error: r.errors[0]?.error ?? 'เขียนชีตได้หลังยืนยันแล้วเท่านั้น' }, 400);
+    await audit(env.DB, user, 'stock.sheet_return.sheet', String(id), {});
     return json({ ok: true });
   }
   if (method === 'POST' && path === '/api/stock/items') {
