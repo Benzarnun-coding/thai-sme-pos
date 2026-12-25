@@ -1,7 +1,7 @@
 # Back office (catalog, order sheets, sales, profit)
 
 Standalone pages behind the main Cloudflare Access app (they call `/api`). Every page has the same link bar
-(`web/src/SiteNav.tsx`), grouped by job since 2026-12-08: แอด (แอด, คลังคำตอบบอท) · สั่งของ (สั่งของ, งานค้าง, สต็อก, สั่งผลิต, GoSell) · สินค้า (แคตตาล็อก, ตัวแทน) · ตัวเลข (ยอดขาย, กำไร) · คอนเทนต์ (วัตถุดิบ, ห้องฝึก, ห้องจับคู่) · ทีม (สมองกลาง, ไอเดียเว็บ). Top row = groups, second row = the pages of the group you are in. A new page goes in the group whose job it serves.
+(`web/src/SiteNav.tsx`), grouped by job since 2026-12-08: แอด (แอด, คลังคำตอบบอท) · สั่งของ (สั่งของ, งานค้าง, สต็อก, สั่งผลิต, GoSell) · สินค้า (แคตตาล็อก, ตัวแทน) · ตัวเลข (ยอดขาย, กำไร, กำไรต่อ SKU) · คอนเทนต์ (วัตถุดิบ, ห้องฝึก, ห้องจับคู่) · ทีม (สมองกลาง, ไอเดียเว็บ). Top row = groups, second row = the pages of the group you are in. A new page goes in the group whose job it serves.
 
 Pages and the one job each does:
 
@@ -11,6 +11,7 @@ Pages and the one job each does:
 | `/catalog/orders` สั่งของ | Bigseller file → order sheets per supplier / warehouse; what we owe suppliers | `web/src/OrdersPage.tsx`, `web/src/purchase.ts`, `worker/purchase.ts` |
 | `/catalog/sales` ยอดขาย | pieces sold per day and channel | `web/src/UnitsPage.tsx`, `web/src/sales.ts`, `worker/sales.ts` |
 | `/catalog/profit` กำไร | money per channel and product; upload TikTok/Shopee money files | `web/src/ProfitPage.tsx`, `web/src/profit.ts`, `web/src/money.ts`, `worker/mpOrders.ts` |
+| `/catalog/profit/sku` กำไรต่อ SKU | which products made the profit and which lost money, after ads | `web/src/SkuProfitPage.tsx`, `web/src/profit.ts` |
 | `/catalog/stock` สต็อก | our own stock: พี่เปีย's BB branch and GoSell's warehouse | `web/src/StockPage.tsx`, `worker/stock.ts` |
 | `/catalog/todo` งานค้าง | missing data, most sold first, fixed inline | `web/src/TodoPage.tsx` |
 | `/catalog/production` สั่งผลิต | tracking list of production orders (spec → quote → sample → order + deposit → QC → done); typed by hand, feeds nothing (idea #43) | `web/src/ProductionPage.tsx`, `worker/production.ts`, table `production_orders` |
@@ -166,6 +167,10 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
   `mp_orders` (migration 0041, upsert by order no.; no date = the day the order first appeared on an order sheet).
 - Items come from the file or the order-sheet rounds; an order's money and fees are split over its items by value, so
   products add up to channels. Cost = catalog ทุน (the same raw cost as Page365's, kept equal on upload) + the one set of `order_fees`, as on every page.
+- `/catalog/profit/sku` (Benz 2026-12-25): the same data per product (or per SKU) after ads, winners and losers side by side. Ads per
+  product are an estimate: a campaign's spend goes to the products in the bills credited to it, by their sales; page two's account spend
+  goes over page two's bills; campaigns with no credited bill stay in their own line ("แอดไม่มีออเดอร์"), on no product. Products' net less that line =
+  the profit page's total (a test holds this). Bills no ad fits carry no ads, so organic sales look better. A product with no cost counts as 0 and is flagged.
 - No real TikTok/Shopee export has been tried yet: check the guessed columns on the first upload.
 
 ## Two Facebook pages in one Page365 shop (Benz 2026-12-23; `worker/pageSplit.ts`, migration 0086)

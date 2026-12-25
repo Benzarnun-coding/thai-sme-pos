@@ -9,7 +9,7 @@ const GROUPS = [
   { label: 'แอด', pages: [['/', 'แอด'], ['/botkb', 'คลังคำตอบบอท']] },
   { label: 'สั่งของ', pages: [['/catalog/orders', 'สั่งของ'], ['/catalog/todo', 'งานค้าง'], ['/catalog/stock', 'สต็อก'], ['/catalog/production', 'สั่งผลิต'], ['/gosell', 'GoSell']] },
   { label: 'สินค้า', pages: [['/catalog', 'แคตตาล็อก'], ['/substitutes', 'ตัวแทน']] },
-  { label: 'ตัวเลข', pages: [['/catalog/sales', 'ยอดขาย (ชิ้น)'], ['/catalog/profit', 'กำไร']] },
+  { label: 'ตัวเลข', pages: [['/catalog/sales', 'ยอดขาย (ชิ้น)'], ['/catalog/profit', 'กำไร'], ['/catalog/profit/sku', 'กำไรต่อ SKU']] },
   { label: 'คอนเทนต์', pages: [['/studio', 'วัตถุดิบ'], ['/studio/train', 'ห้องฝึก'], ['/studio/sets', 'ห้องจับคู่']] },
   { label: 'ทีม', pages: [['/brain', 'สมองกลาง'], ['/requests', 'ไอเดียเว็บ']] },
 ] as const;

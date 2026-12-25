@@ -39,7 +39,7 @@ import { fillItems } from './fillItems.ts';
 import { refreshBill } from './refreshBill.ts';
 import { setBillTotal } from './billDiscount.ts';
 import { choosePage, fillPages, isMain, loadSplit, pageBills, PAGES, recordKnownMain, savePages, secondCampaigns, secondPageSpend, setSplit, signStep, type BillPage, type SecondSpend, type ShopPage, type SplitState } from './pageSplit.ts';
-import { listImportMaps, profitData, saveImportMap, saveMpOrders, validateMpOrders } from './mpOrders.ts';
+import { listImportMaps, profitData, saveImportMap, saveMpOrders, validateMpOrders, type CampaignSpend, type DaySpend } from './mpOrders.ts';
 import { opsFacts, opsText } from './opsDigest.ts';
 import { addReturns, decideReturn, listReturns, parseFacebookReturn, scanFacebookReturn, scanReturn, validateReturns } from './stockReturns.ts';
 import { confirmAndWrite, decideSheetReturns, listSheetReturns, syncSheetReturns, syncSheetStatus } from './sheetReturns.ts';
@@ -3106,16 +3106,22 @@ async function opsReport(env: Env, date: string): Promise<boolean> {
   return !!(await pushDiscord(opsText(await opsFacts(env.DB, date)), hook));
 }
 
-/** Meta spend per day (all campaigns) for a range; Meta takes at most 31 days per call, so longer ranges are split. */
-async function dailySpend(env: Env, from: string, to: string): Promise<{ date: string; spend: number }[]> {
+/** Meta spend per day for a range, with each campaign's part; Meta takes at most 31 days per call, so longer ranges are split. */
+async function dailySpend(env: Env, from: string, to: string): Promise<DaySpend[]> {
   const { data } = await metaData(env);
-  const spend = new Map<string, number>();
+  const names = new Map(data.entities.map((e) => [e.id, e.name]));
+  const spend = new Map<string, { spend: number; by: CampaignSpend[] }>();
   for (let start = from; start <= to;) {
     const end = new Date(Math.min(Date.parse(to), Date.parse(start) + 30 * 86400_000)).toISOString().slice(0, 10);
-    for (const r of await data.dailyAll(`range:${start}:${end}` as Window)) spend.set(r.date, (spend.get(r.date) ?? 0) + r.spend);
+    for (const r of await data.dailyAll(`range:${start}:${end}` as Window)) {
+      const d = spend.get(r.date) ?? { spend: 0, by: [] };
+      d.spend += r.spend;
+      if (r.spend) d.by.push({ id: r.campaign_id, name: names.get(r.campaign_id) ?? r.campaign_id, spend: r.spend });
+      spend.set(r.date, d);
+    }
     start = new Date(Date.parse(end) + 86400_000).toISOString().slice(0, 10);
   }
-  return [...spend].map(([date, s]) => ({ date, spend: Math.round(s * 100) / 100 })).sort((a, b) => a.date.localeCompare(b.date));
+  return [...spend].map(([date, d]) => ({ date, spend: Math.round(d.spend * 100) / 100, by: d.by })).sort((a, b) => a.date.localeCompare(b.date));
 }
 
 /** The page split and page two's spend per day (nothing to read while the pages aren't told apart). */

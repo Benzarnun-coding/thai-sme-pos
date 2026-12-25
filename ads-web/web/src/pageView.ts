@@ -25,6 +25,8 @@ export function profitView(d: ProfitData, view: PageView | 'unknown'): ProfitVie
       page365: view === 'all' ? d.page365 : d.page365.filter((o) => pageOf(o) === view),
       ...(view === 'all' ? {} : { marketplace: [], sheetItems: [] }),
       spend: got ? parts : null,
+      ...(view === 'second' || view === 'unknown' ? { campaigns: [] } : {}),
+      ...(view === 'main' || view === 'unknown' ? { spend2: null } : {}),
     },
     missing,
   };

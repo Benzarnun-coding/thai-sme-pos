@@ -1170,3 +1170,56 @@ button.po-back { font-size: 20px; padding: 4px 10px; }
 .po-tabs button b { color: var(--text); font-size: 15px; font-weight: 600; }
 .po-tabs button.on { background: var(--surface); box-shadow: var(--shadow-sm); }
 .po-more { margin: 22px 0 8px; }
+
+/* ---------- /catalog/profit/sku (profit per product, after ads) ---------- */
+.skup-busy { opacity: 0.55; }
+.skup-flow > p { margin: 0; }
+.skup-hero { font-size: 40px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; }
+.skup-flow .skup-say { margin: 4px 0 18px; max-width: 70ch; color: var(--text-2); }
+.skup-steps { display: grid; gap: 10px; }
+.skup-step { display: grid; grid-template-columns: 130px 1fr 100px; gap: 14px; align-items: center; }
+.skup-step-label { font-weight: 500; line-height: 1.3; }
+.skup-step-label small { display: block; font-size: 12px; font-weight: 400; color: var(--muted); }
+.skup-step > b { text-align: right; font-variant-numeric: tabular-nums; }
+.skup-track { position: relative; height: 22px; background: var(--surface-2); border-radius: 4px; }
+.skup-track i { position: absolute; top: 0; bottom: 0; min-width: 2px; border-radius: 4px; background: var(--good); }
+.skup-track i.bad { background: var(--bad); }
+.skup-track i.net { background: var(--accent); }
+.skup-tools { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 18px 0 12px; }
+.skup-tools input { flex: 1; min-width: 200px; max-width: 340px; }
+.skup-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+.skup-side { margin: 0; min-width: 0; }
+.skup-side-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 6px; }
+.skup-side-head h2 { margin: 0; }
+.skup-side-head > b { font-size: 18px; font-variant-numeric: tabular-nums; }
+.skup-side ul, .skup-loose ul { list-style: none; margin: 0; padding: 0; }
+.skup-side li { border-top: 1px solid var(--border); }
+.skup-side > button.wide { margin-top: 8px; }
+.skup-row { display: flex; gap: 12px; align-items: flex-start; justify-content: flex-start; width: 100%; height: auto; padding: 11px 4px; border: 0; border-radius: 0; background: none; box-shadow: none; text-align: left; font-weight: 400; white-space: normal; color: inherit; }
+.skup-row:hover:not(:disabled) { background: var(--surface-2); }
+.skup-row img, .skup-noimg { width: 48px; height: 48px; flex: none; border-radius: 6px; object-fit: cover; background: var(--surface-2); }
+.skup-main { flex: 1; min-width: 0; display: grid; gap: 5px; }
+.skup-line { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.skup-line > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.skup-line > :last-child:not(:first-child) { flex: none; font-variant-numeric: tabular-nums; }
+.skup-bar { display: block; height: 8px; }
+.skup-bar i { display: block; height: 100%; width: var(--w); min-width: 2px; border-radius: 0 4px 4px 0; background: var(--good); }
+.skup-side.is-bad .skup-bar i { background: var(--bad); }
+.skup-why { color: var(--text-2); }
+.skup-detail { padding: 2px 4px 14px 64px; }
+.skup-detail dl { margin: 0 0 8px; }
+.skup-detail dl > div { display: flex; justify-content: space-between; padding: 3px 0; }
+.skup-detail dd { margin: 0; font-variant-numeric: tabular-nums; }
+.skup-detail .sum { border-top: 1px solid var(--border-strong); font-weight: 600; margin-top: 3px; padding-top: 6px; }
+.skup-detail p { margin: 0 0 8px; }
+.skup-loose { margin-top: 14px; }
+.skup-loose summary { cursor: pointer; }
+.skup-loose li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid var(--border); font-size: 14px; }
+.skup-loose li span { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 900px) { .skup-cols { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 560px) {
+  .skup-step { grid-template-columns: 1fr auto; gap: 4px 12px; }
+  .skup-step .skup-track { grid-column: 1 / -1; grid-row: 2; height: 16px; }
+  .skup-detail { padding-left: 4px; }
+  .skup-hero { font-size: 34px; }
+}

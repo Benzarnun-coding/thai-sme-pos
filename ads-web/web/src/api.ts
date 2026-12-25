@@ -363,13 +363,15 @@ export interface PageBill { order_no: string; date: string; created_at: string; 
 /** /catalog/profit: Page365 orders (with the shop's per-order fee), marketplace money, order-sheet items, Meta spend. */
 export interface ProfitData {
   from: string; to: string;
-  page365: { order_no: string; date: string; total: number; fee: number; cost?: number | null; page?: ShopPage; items: { sku: string; name: string; qty: number; price: number }[] }[];
+  page365: { order_no: string; date: string; total: number; fee: number; cost?: number | null; page?: ShopPage; campaign?: string; items: { sku: string; name: string; qty: number; price: number }[] }[];
   /** Two pages in one Page365 shop (worker/pageSplit.ts). On: `spend` = the main account, `spend2` = page two's (null = couldn't be read) */
   split?: SplitState; spend2?: { date: string; spend: number }[] | null; spend2Error?: string | null;
   marketplace: (MpOrder & { file: string })[];
   sheetItems: { order_no: string; date: string; store: string; sku: string; qty: number }[];
   spend: { date: string; spend: number }[] | null;
   spendError: string | null;
+  /** The main account's spend per campaign, over the days that have a Page365 file */
+  campaigns?: { id: string; name: string; spend: number }[];
   page365Days: string[];
   mpFiles: { file: string; orders: number; updated_by: string; updated_at: string }[];
 }

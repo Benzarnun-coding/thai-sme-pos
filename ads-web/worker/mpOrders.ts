@@ -82,14 +82,19 @@ export async function saveImportMap(db: D1Database, input: any, user: string): P
   ).bind(signature, map, platform, user, new Date().toISOString()).run();
 }
 
+export interface CampaignSpend { id: string; name: string; spend: number }
+export interface DaySpend { date: string; spend: number; by?: CampaignSpend[] }
+
 export interface ProfitData {
   from: string; to: string;
-  page365: { order_no: string; date: string; total: number; fee: number; /** Page365's cost of the whole bill */ cost: number | null; page?: ShopPage; items: { sku: string; name: string; qty: number; price: number }[] }[];
+  page365: { order_no: string; date: string; total: number; fee: number; /** Page365's cost of the whole bill */ cost: number | null; page?: ShopPage; /** The ad campaign the bill is credited to */ campaign?: string; items: { sku: string; name: string; qty: number; price: number }[] }[];
   marketplace: (MpOrderRow & { file: string })[];
   /** Order-sheet items (first appearance) of marketplace orders first seen in the range or with money in it */
   sheetItems: { order_no: string; date: string; store: string; sku: string; qty: number }[];
   spend: { date: string; spend: number }[] | null;
   spendError: string | null;
+  /** The main account's spend per campaign, over the days that have a Page365 file */
+  campaigns: CampaignSpend[];
   /** The two-page split (pageSplit.ts). On: `spend` is the main account's, `spend2` page two's (null = couldn't be read, never 0) */
   split: SplitState;
   spend2: { date: string; spend: number }[] | null;
@@ -104,7 +109,7 @@ export function datesBetween(from: string, to: string): string[] {
   return out;
 }
 
-export async function profitData(db: D1Database, from: string, to: string, fees: OrderFees, spend: () => Promise<{ date: string; spend: number }[]>, spend2?: (from: string, to: string) => Promise<SecondSpend>): Promise<ProfitData> {
+export async function profitData(db: D1Database, from: string, to: string, fees: OrderFees, spend: () => Promise<DaySpend[]>, spend2?: (from: string, to: string) => Promise<SecondSpend>): Promise<ProfitData> {
   const split = await loadSplit(db);
   const FIRST = `first AS (SELECT order_no, sku, MIN(upload_id) AS upload_id FROM purchase_items GROUP BY order_no, sku),
     seen AS (SELECT order_no, MIN(substr(upload_id, 1, 10)) AS date FROM purchase_items GROUP BY order_no)`;
@@ -134,13 +139,19 @@ export async function profitData(db: D1Database, from: string, to: string, fees:
     split.on && spend2 ? spend2(from < split.since ? split.since : from, to) : { rows: null, error: null },
   ]);
   const [mp, items, days, files] = batch;
+  const page365Days = (days.results as { date: string }[]).map((r) => r.date);
+  const campaigns = new Map<string, CampaignSpend>();
+  for (const d of spendRows.rows ?? []) {
+    if (!page365Days.includes(d.date)) continue;
+    for (const c of d.by ?? []) campaigns.set(c.id, { ...c, spend: (campaigns.get(c.id)?.spend ?? 0) + c.spend });
+  }
   return {
     from, to,
-    page365: orders.map((o) => ({ order_no: o.order_no, date: o.date, total: o.total, fee: Math.round(orderFees(o, fees) * 100) / 100, cost: o.cost, ...(split.on ? { page: o.page } : {}), items: o.items.map((i) => ({ sku: i.sku, name: i.name, qty: i.qty, price: i.price })) })),
+    page365: orders.map((o) => ({ order_no: o.order_no, date: o.date, total: o.total, fee: Math.round(orderFees(o, fees) * 100) / 100, cost: o.cost, ...(split.on ? { page: o.page } : {}), ...(o.campaign_id && o.match !== 'none' ? { campaign: o.campaign_id } : {}), items: o.items.map((i) => ({ sku: i.sku, name: i.name, qty: i.qty, price: i.price })) })),
     marketplace: (mp.results as any[]).map((r) => ({ ...r, items: r.items ? JSON.parse(r.items) : null })),
     sheetItems: (items.results as ProfitData['sheetItems']).map((r) => ({ ...r, qty: Number(r.qty) || 0 })),
-    spend: spendRows.rows, spendError: spendRows.error, split, spend2: second.rows, spend2Error: second.error,
-    page365Days: (days.results as { date: string }[]).map((r) => r.date),
+    spend: spendRows.rows?.map(({ date, spend }) => ({ date, spend })) ?? null, spendError: spendRows.error, campaigns: [...campaigns.values()], split, spend2: second.rows, spend2Error: second.error,
+    page365Days,
     mpFiles: files.results as ProfitData['mpFiles'],
   };
 }
