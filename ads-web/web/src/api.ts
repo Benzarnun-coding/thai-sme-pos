@@ -127,7 +127,7 @@ export interface PageTotals { revenue: number; orders: number; units: number; co
 export interface OverviewActual extends PageTotals { dates: number; covered: number; by_page: Record<ShopPage, PageTotals> | null }
 /** Page two's ad account over the window, from the day the pages were split (GET /api/page-two); campaigns null = couldn't be read */
 export interface PageTwo extends SplitState { from: string; to: string; campaigns: { id: string; name: string; spend: number; purchases: number; purchase_value: number }[] | null; error: string | null }
-export interface SignStep { page: number; next: number | null; checked: number; read: number; saved: number; fields: string[]; hits: { order_no: string; date: string; sign: string; field: string; was: ShopPage }[] }
+export interface SignStep { page: number; next: number | null; checked: number; read: number; saved: number; near: { order_no: string; date: string; near: string[] }[]; hits: { order_no: string; date: string; sign: string; field: string; was: ShopPage }[] }
 
 export interface Overview {
   account: string;
